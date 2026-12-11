@@ -5,7 +5,7 @@ namespace eval ashstore {
     namespace export init begin append append_snapshot finish rows metadata update_metadata delete
 
     proc init {db} {
-        $db transaction {
+        $db transaction immediate {
             $db eval {
                 CREATE TABLE IF NOT EXISTS JOBASH (
                     jobid TEXT NOT NULL,
@@ -106,7 +106,7 @@ namespace eval ashstore {
             lappend batch [list $key $sample_time $row_order $sql_id $session_id $event_type $event_name $record]
         }
         set inserted 0
-        $db transaction {
+        $db transaction immediate {
             if {![$db onecolumn {SELECT count(*) FROM JOBASHINFO WHERE jobid=$jobid}]} {
                 error "ASH capture has not been initialized for this Job"
             }
@@ -138,7 +138,7 @@ namespace eval ashstore {
     }
 
     proc update_metadata {db jobid values} {
-        $db transaction {
+        $db transaction immediate {
             set metadata [$db onecolumn {SELECT metadata FROM JOBASHINFO WHERE jobid=$jobid}]
             if {$metadata eq ""} {error "ASH capture has not been initialized for this Job"}
             set metadata [dict merge $metadata $values]
@@ -152,7 +152,7 @@ namespace eval ashstore {
         # SQLite's Tcl transaction command supports nested transactions. Keep
         # the completion marker atomic with the batch, even when it is empty.
         set inserted 0
-        $db transaction {
+        $db transaction immediate {
             set inserted [append $db $jobid $source $records]
             update_metadata $db $jobid $values
         }
@@ -201,7 +201,7 @@ namespace eval ashstore {
     }
 
     proc delete {db jobid} {
-        $db transaction {
+        $db transaction immediate {
             $db eval {DELETE FROM JOBASH WHERE jobid=$jobid;
                       DELETE FROM JOBASHINFO WHERE jobid=$jobid}
         }
