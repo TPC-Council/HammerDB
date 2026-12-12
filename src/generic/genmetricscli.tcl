@@ -102,7 +102,7 @@ proc metstart {} {
 		}
     		}
                 set ::metrics_start_ready 0
-                after 500 {climetrics}
+                after 2000 {climetrics}
                 set metrics_start_timeout [after 60000 {
                     if {[info exists ::metrics_start_ready] && $::metrics_start_ready == 0} {
                         set ::metrics_start_ready -1

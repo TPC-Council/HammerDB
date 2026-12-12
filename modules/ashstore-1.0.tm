@@ -5,7 +5,7 @@ namespace eval ashstore {
     namespace export init begin append append_snapshot finish rows metadata update_metadata delete
 
     proc init {db} {
-        $db transaction {
+        $db transaction immediate {
             $db eval {
                 CREATE TABLE IF NOT EXISTS JOBASH (
                     jobid TEXT NOT NULL,
@@ -106,7 +106,7 @@ namespace eval ashstore {
             lappend batch [list $key $sample_time $row_order $sql_id $session_id $event_type $event_name $record]
         }
         set inserted 0
-        $db transaction {
+        $db transaction immediate {
             if {![$db onecolumn {SELECT count(*) FROM JOBASHINFO WHERE jobid=$jobid}]} {
                 error "ASH capture has not been initialized for this Job"
             }
@@ -138,7 +138,7 @@ namespace eval ashstore {
     }
 
     proc update_metadata {db jobid values} {
-        $db transaction {
+        $db transaction immediate {
             set metadata [$db onecolumn {SELECT metadata FROM JOBASHINFO WHERE jobid=$jobid}]
             if {$metadata eq ""} {error "ASH capture has not been initialized for this Job"}
             set metadata [dict merge $metadata $values]
@@ -152,11 +152,86 @@ namespace eval ashstore {
         # SQLite's Tcl transaction command supports nested transactions. Keep
         # the completion marker atomic with the batch, even when it is empty.
         set inserted 0
-        $db transaction {
+        $db transaction immediate {
             set inserted [append $db $jobid $source $records]
             update_metadata $db $jobid $values
         }
         return $inserted
+    }
+
+    # Legacy MySQL-family samples lack P_S nesting IDs. Prefer a specific
+    # wait over the enclosing table handler, then the latest native ash_id
+    # as a deterministic tie-breaker. Never collapse missing session IDs.
+    # Rank before filtering by SQL/event so drill-downs agree with totals.
+    proc legacy_ranked {} {
+        return {WITH ranked AS (
+            SELECT rowid AS rid, sample_time, event_type,
+                   row_number() OVER (
+                       PARTITION BY sample_time, session_id,
+                         CASE WHEN coalesce(session_id,'')='' THEN rowid END
+                       ORDER BY CASE event_name
+                           WHEN 'idle/waiting' THEN 3 WHEN 'CPU' THEN 2
+                           WHEN 'wait/io/table/sql/handler' THEN 1 ELSE 0 END,
+                         CAST(sample_key AS INTEGER) DESC, rowid DESC
+                   ) AS rn
+            FROM JOBASH
+            WHERE jobid=$jobid AND source='samples'
+              AND sample_time BETWEEN $begin AND $end
+        )}
+    }
+
+    proc legacy_samples {db jobid begin end options} {
+        set query [legacy_ranked]
+        ::append query { SELECT j.payload FROM ranked r JOIN JOBASH j ON j.rowid=r.rid WHERE r.rn=1}
+        if {[dict exists $options detail_only] && [dict get $options detail_only]} {
+            foreach {key column} {sql_id sql_id event_id event_name session_id session_id} {
+                if {[dict exists $options $key]} {
+                    set value [dict get $options $key]
+                    ::append query " AND j.$column=\$value"
+                    break
+                }
+            }
+        }
+        ::append query { ORDER BY j.sample_time,j.row_order,j.sample_key}
+        return [$db eval $query]
+    }
+
+    # Keep the native time grid, capture windows and polling weights.
+    # Each chart row is labelled with CEILING(UNIX_TIMESTAMP(ash_time)).
+    # Scale its original AAS by the surviving fraction in that wait class.
+    proc legacy_summary {db jobid begin end chart} {
+        set query [legacy_ranked]
+        ::append query { SELECT sample_time,event_type,count(*) AS n,sum(rn=1) AS kept
+                         FROM ranked GROUP BY sample_time,event_type}
+        set total 0
+        set raw 0
+        set counts {}
+        set retained {}
+        $db eval $query row {
+            incr total $row(kept)
+            incr raw $row(n)
+            if {[llength $chart]} {
+                set key [list [expr {wide(ceil($row(sample_time)))}] [::ashreplay::event_group mysql $row(event_type)]]
+                dict incr counts $key $row(n)
+                dict incr retained $key $row(kept)
+            }
+        }
+        if {$raw == $total} {return [list $total $chart]}
+        set corrected {}
+        foreach point $chart {
+            set key [list [expr {wide([dict get $point sample_id])}] [dict get $point wait_event_type]]
+            if {[dict exists $counts $key]} {
+                set n [dict get $counts $key]
+                set kept [dict get $retained $key]
+                if {!$kept} continue
+                if {$kept != $n} {
+                    set field [expr {[dict exists $point AAS] ? "AAS" : "aas"}]
+                    dict set point $field [expr {round(1000.0*[dict get $point $field]*$kept/$n)/1000.0}]
+                }
+            }
+            lappend corrected $point
+        }
+        return [list $total $corrected]
     }
 
     proc rows {db jobid source {begin ""} {end ""}} {
@@ -201,7 +276,7 @@ namespace eval ashstore {
     }
 
     proc delete {db jobid} {
-        $db transaction {
+        $db transaction immediate {
             $db eval {DELETE FROM JOBASH WHERE jobid=$jobid;
                       DELETE FROM JOBASHINFO WHERE jobid=$jobid}
         }

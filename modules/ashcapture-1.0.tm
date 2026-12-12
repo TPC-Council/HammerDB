@@ -37,8 +37,34 @@ proc ::ashcapture::mysql_table_sql {} {
                             ) ENGINE=InnoDB}
 }
 
-proc ::ashcapture::mysql_event_sql {} {
-    return {CREATE EVENT IF NOT EXISTS hammerdb_ash.ash_sampler
+# Rank the two stacks independently before joining. A stored-program CALL
+# and a nested statement can both be active, as can a table handler and
+# a nested wait. Use the newest open wait and newest open SQL with text.
+proc ::ashcapture::mysql_event_sql {{legacy 0}} {
+    if {$legacy} {
+        # Recognition only. Never install this definition on a new server.
+        set joins {                                LEFT JOIN performance_schema.events_waits_current w
+                                  ON t.THREAD_ID = w.THREAD_ID AND w.EVENT_NAME != 'idle' AND w.END_EVENT_ID IS NULL
+                                LEFT JOIN performance_schema.events_statements_current s
+                                  ON t.THREAD_ID = s.THREAD_ID
+}
+    } else {
+        set joins {                                LEFT JOIN (
+                                  SELECT THREAD_ID, EVENT_NAME,
+                                    ROW_NUMBER() OVER (PARTITION BY THREAD_ID ORDER BY EVENT_ID DESC) AS ash_rank
+                                  FROM performance_schema.events_waits_current
+                                  WHERE EVENT_NAME != 'idle' AND END_EVENT_ID IS NULL
+                                ) w ON t.THREAD_ID = w.THREAD_ID AND w.ash_rank = 1
+                                LEFT JOIN (
+                                  SELECT THREAD_ID, LEFT(SQL_TEXT,4096) AS SQL_TEXT, DIGEST_TEXT, DIGEST,
+                                    ROW_NUMBER() OVER (PARTITION BY THREAD_ID
+                                      ORDER BY (SQL_TEXT IS NULL), EVENT_ID DESC) AS ash_rank
+                                  FROM performance_schema.events_statements_current
+                                  WHERE END_EVENT_ID IS NULL
+                                ) s ON t.THREAD_ID = s.THREAD_ID AND s.ash_rank = 1
+}
+    }
+    return [string map [list @joins@ $joins] {CREATE EVENT IF NOT EXISTS hammerdb_ash.ash_sampler
                                 ON SCHEDULE EVERY 5 SECOND
                                 DO
                                 INSERT INTO hammerdb_ash.active_session_history
@@ -58,15 +84,11 @@ proc ::ashcapture::mysql_event_sql {} {
                                   COALESCE(s.DIGEST_TEXT, LEFT(s.SQL_TEXT, 4096)),
                                   s.DIGEST
                                 FROM performance_schema.threads t
-                                LEFT JOIN performance_schema.events_waits_current w
-                                  ON t.THREAD_ID = w.THREAD_ID AND w.EVENT_NAME != 'idle' AND w.END_EVENT_ID IS NULL
-                                LEFT JOIN performance_schema.events_statements_current s
-                                  ON t.THREAD_ID = s.THREAD_ID
-                                WHERE t.TYPE = 'FOREGROUND'
+@joins@                                WHERE t.TYPE = 'FOREGROUND'
                                   AND t.PROCESSLIST_COMMAND != 'Sleep'
                                   AND t.PROCESSLIST_COMMAND != 'Daemon'
                                   AND t.PROCESSLIST_ID IS NOT NULL
-                                  AND (s.SQL_TEXT IS NULL OR s.SQL_TEXT NOT LIKE '%hammerdb_ash%')}
+                                  AND (s.SQL_TEXT IS NULL OR s.SQL_TEXT NOT LIKE '%hammerdb_ash%')}]
 }
 
 # Shared verbatim MySQL-family desktop setup; strict mode adds validation only.
@@ -77,6 +99,7 @@ proc ::ashcapture::mysql_setup_impl {handle driver {strict 0} {reuse 0}} {
     if {[lindex [$select $handle {SELECT @@performance_schema} -flatlist] 0] != 1} {
         error "ASH requires performance_schema=ON and a server restart"
     }
+    set legacy_sampler 0
     set event_exists 0
     set scheduler "ON"
     if {$reuse} {
@@ -115,13 +138,22 @@ proc ::ashcapture::mysql_setup_impl {handle driver {strict 0} {reuse 0}} {
             regsub -all {\s+} [string trimright [string trim $definition] {;}] { } definition
             regsub -all {\s+} [string trimright [string trim $original] {;}] { } original
             if {![string equal $definition $original]} {
-                error "Existing ash_sampler differs from the desktop implementation; refusing replacement"
+                # A previous HammerDB sampler may still be serving another
+                # monitor. Recognise its exact body without replacing a
+                # shared event or changing its definer. Jobs normalises it.
+                set legacy [mysql_event_sql 1]
+                set legacy [string range $legacy [string first INSERT $legacy] end]
+                regsub -all {\s+} $legacy { } legacy
+                if {$definition ne $legacy} {
+                    error "Existing ash_sampler differs from the desktop implementation; refusing replacement"
+                }
+                set legacy_sampler 1
             }
         }
     } else {
         catch {$execute $handle {SET GLOBAL event_scheduler = ON}}
     }
-    return [dict create own_event [expr {!$event_exists}] changed_scheduler [expr {$strict && ![string equal -nocase $scheduler ON]}]]
+    return [dict create legacy_sampler $legacy_sampler own_event [expr {!$event_exists}] changed_scheduler [expr {$strict && ![string equal -nocase $scheduler ON]}]]
 }
 
 proc ::ashcapture::mysql_setup {handle driver {strict 0} {reuse 0}} {
@@ -401,7 +433,7 @@ proc ::ashcapture::bootstrap {path jobid config key} {
             set ::ashcapture::comparison $comparison
             set names {}
             dict for {field values} $comparison {dict set names $field [dict get $values collation]}
-            ashstore::update_metadata ::ashcapture::store $jobid [dict create comparison_collations $names]
+            ashstore::update_metadata ::ashcapture::store $jobid [dict create comparison_collations $names single_session_samples [expr {!$legacy_sampler}]]
         } else {
             thread::send $native_worker [list apply {{handle} {
                 set valid 0
