@@ -67,6 +67,14 @@ namespace eval jobs {
     } else {
       set chart_rows [::ashstore::rows $db $jobid chart]
     }
+    set legacy 0
+    if {[dict get $metadata database] in {mysql maria vsql} &&
+        ![::ashstore::getfirst $metadata {single_session_samples} 0]} {
+      package require ashreplay
+      lassign [::ashstore::legacy_summary $db $jobid $first $last $chart_rows] unique_count chart_rows
+      set legacy [expr {$unique_count < $sample_count}]
+      set sample_count $unique_count
+    }
     dict set metadata chart_rows $chart_rows
     if {[dict exists $options pointer_begin] || [dict exists $options pointer_end]} {
       if {![dict exists $options pointer_begin] || ![dict exists $options pointer_end] ||
@@ -97,10 +105,20 @@ namespace eval jobs {
     if {$begin > $end} {error "ASH time selection is outside this benchmark Job's ASH capture"}
     dict set options begin $begin
     dict set options end $end
-    set count [hdbjobs onecolumn {SELECT count(*) FROM JOBASH WHERE jobid=$jobid
-        AND source='samples' AND sample_time >= $begin AND sample_time <= $end}]
+    if {$legacy} {
+      if {$begin <= $first && $end >= $last} {
+        set count $sample_count
+      } else {
+        set count [hdbjobs onecolumn "[::ashstore::legacy_ranked] SELECT count(*) FROM ranked WHERE rn=1"]
+      }
+    } else {
+      set count [hdbjobs onecolumn {SELECT count(*) FROM JOBASH WHERE jobid=$jobid
+          AND source='samples' AND sample_time >= $begin AND sample_time <= $end}]
+    }
     if {$count > 250000} {error "ASH selection exceeds 250000 samples; choose a narrower window. All samples remain stored."}
-    if {$detail_only} {
+    if {$legacy} {
+      set samples [::ashstore::legacy_samples $db $jobid $begin $end $options]
+    } elseif {$detail_only} {
       foreach {kind key} {sql_id sql_id event_id event_name session_id session_id} {
         if {[dict exists $options $kind]} {
           set samples [::ashstore::rows_matching $db $jobid $begin $end $key [dict get $options $kind]]
@@ -135,6 +153,9 @@ namespace eval jobs {
     }
     package require ashreplay
     set report [::ashreplay::report [dict get $metadata database] $samples $stats $metadata $options]
+    if {$legacy} {
+      dict lappend report limitations {Repeated MySQL-family samples counted once per session and timestamp. Nested wait and SQL attribution is approximate because this recording lacks nesting IDs.}
+    }
     dict set report available true
     dict set report jobid $jobid
     dict set report state [dict get $metadata state]
