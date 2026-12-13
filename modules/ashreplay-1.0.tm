@@ -1,6 +1,7 @@
 # Historical execution of the desktop ASH SQL over archived native rows.
 # This is a SQL dialect adapter, not an ASH sampler or a second analytics engine.
 package require sqlite3
+package require ashstore 1.0
 
 namespace eval ::ashreplay {
     variable root [file dirname [file dirname [info script]]]
@@ -271,9 +272,16 @@ proc ::ashreplay::_dialect {database cursor sql} {
         # PostgreSQL DESC places SQL NULL before non-NULL; SQLite reverses it.
         regsub -all -nocase {ORDER BY (xact_start|calls) DESC LIMIT} $sql {ORDER BY \1 DESC NULLS FIRST LIMIT} sql
     } else {
-        lappend map {$public(ash,sqlid)} {digest = $ash_sql_id} \
-            {$public(ashsql,sqlovertimeid)} {digest = $ash_sql_id}
+        lappend map {$public(ash,sqlid)} {ash_sql_id = $ash_sql_id} \
+            {$public(ashsql,sqlovertimeid)} {ash_sql_id = $ash_sql_id}
         set sql [string map $map $sql]
+        if {$cursor eq "ash_sqldetails"} {
+            set sql [string map {{digest as QueryID} {ash_sql_id as QueryID}
+                {digest IS NOT NULL} {ash_sql_id IS NOT NULL}
+                {GROUP BY digest, command} {GROUP BY ash_sql_id, command}} $sql]
+        } elseif {$cursor eq "ash_sqltxt"} {
+            set sql [string map {{SELECT sql_text FROM} {SELECT COALESCE(NULLIF(sql_text,''),digest_text) as sql_text FROM}} $sql]
+        }
         regsub -all -nocase {DATE_SUB\(NOW\(\), INTERVAL \$ash_bucket SECOND\)} $sql {(ash_now()-$ash_bucket)} sql
         regsub -all -nocase {DATE_SUB\(NOW\(\), INTERVAL \$ash_loadhours HOUR\)} $sql {(ash_now()-$ash_loadhours*3600)} sql
         regsub -all -nocase {DATE_SUB\(sample_time, INTERVAL \$ash_loadhours HOUR\)} $sql {(sample_time-$ash_loadhours*3600)} sql
@@ -413,8 +421,15 @@ proc ::ashreplay::_insert {handle table rows required id} {
     set normalized {}
     set database [dict get $contexts $id database]
     set timezone [dict get $contexts $id timezone]
+    set mysql_samples [expr {$database ne "pg" && $table eq "hammerdb_ash.active_session_history"}]
+    if {$mysql_samples} {lappend columns ash_sql_id}
     foreach row $rows {
         set row [_normal_row $row]
+        if {$mysql_samples} {
+            set identity [ashstore::mysql_sql_identity $row]
+            dict set row ash_sql_id $identity
+            if {$identity eq ""} {dict lappend row _nulls ash_sql_id}
+        }
         dict for {key value} $row {
             if {[string index $key 0] ne "_" && $key ni $columns} {
                 if {![regexp {^[a-z][a-z0-9_]*$} $key]} {error "Invalid archived ASH column"}
@@ -559,6 +574,14 @@ proc ::ashreplay::_query {id handle database cursor metadata options} {
     set ash_event_id [_get $options event_id ""]
     set sql [_dialect $database $cursor [original_sql $database $cursor]]
     if {$database ne "pg" && $cursor eq "ash_sqlstats"} {
+        # A sampled text identity is not a native digest. Never substitute
+        # sample counts for executions or claim a native stats match.
+        if {[string match "text:*" $ash_sql_id] || $ash_sql_id eq ""} {return {}}
+        set union [string first "UNION ALL" $sql]
+        set finish [string first ") combined ORDER BY calls DESC LIMIT 1" $sql]
+        if {$union >= 0 && $finish > $union} {
+            set sql [string replace $sql $union [expr {$finish-1}] ""]
+        }
         dict for {column name} [_get $metadata comparison_collations {}] {
             if {![dict exists $contexts $id collations $name]} {continue}
             set collation [dict get $contexts $id collations $name]
@@ -567,7 +590,7 @@ proc ::ashreplay::_query {id handle database cursor metadata options} {
         }
     }
     if {$ash_sql_id eq ""} {
-        set column [expr {$database eq "pg" ? "queryid" : "digest"}]
+        set column [expr {$database eq "pg" ? "queryid" : "ash_sql_id"}]
         set sql [string map [list "$column = \$ash_sql_id" "$column IS NULL"] $sql]
     }
     set rows {}
@@ -709,6 +732,14 @@ proc ::ashreplay::report {database samples stats metadata options} {
         } else {set delta [delta [expr {ceil($begin)}] [expr {ceil($end)}] [dict get $contexts $id bucket]]}
         set chart [_get $metadata chart_rows {}]
         set limitations {}
+        if {$database ne "pg"} {
+            foreach row $sql {
+                if {[string match "text:*" [dict get $row queryid]]} {
+                    lappend limitations {Text-derived SQL IDs group sampled SQL approximately when a native digest is missing; they are not database digests or execution counts.}
+                    break
+                }
+            }
+        }
         if {![dict exists $metadata chart_rows]} {
             # This is one recorded refresh only, never an invented historical grid.
             set chart [_query $id $handle $database ash $metadata $options]
@@ -778,12 +809,15 @@ proc ::ashreplay::report {database samples stats metadata options} {
             # sampled counts distinct instead of pretending the session has
             # one SQL text or one SQL-statistics snapshot. The Jobs layer has
             # already restricted 'samples' to this session when detail_only.
-            set sqlkey [expr {$database eq "pg" ? "queryid" : "digest"}]
             set statement_texts {}
             set statement_times {}
             foreach raw $samples {
                 set sample [_normal_row $raw]
-                set sqlid [_get $sample $sqlkey ""]
+                if {$database eq "pg"} {
+                    set sqlid [_get $sample queryid ""]
+                } else {
+                    set sqlid [ashstore::mysql_sql_identity $sample]
+                }
                 set textcol [expr {$database eq "pg" ? "query" : "sql_text"}]
                 set statement [_get $sample $textcol ""]
                 set source $textcol

@@ -661,7 +661,9 @@
       } else if(view==='sql-stats') {
         const rows=r.sql_statistics&&r.sql_statistics.length?r.sql_statistics:[];
         if(rows.length)addTable(inspector,rows,['statistic','total','per_exec','per_row']);
-        else addText(inspector,selection.sql_id!==undefined?'No SQL statistics snapshot was captured for this statement.':'Select a SQL statement to view its captured statistics.','hdb-ash-empty');
+        else if(typeof selection.sql_id==='string' && selection.sql_id.startsWith('text:')) {
+          addText(inspector,'This is a text-derived sampled SQL ID. No native digest execution statistics can be attributed reliably.','hdb-ash-empty');
+        } else addText(inspector,selection.sql_id!==undefined?'No SQL statistics snapshot was captured for this statement.':'Select a SQL statement to view its captured statistics.','hdb-ash-empty');
       } else if(view==='cpu') {
         addMetric(inspector,'Driver-host CPU reference',r.driver_cpucount);
         addMetric(inspector,'Captured ASH samples',r.sample_count);

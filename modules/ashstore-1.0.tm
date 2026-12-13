@@ -57,6 +57,115 @@ namespace eval ashstore {
         return $default
     }
 
+
+    # Keep native digests unchanged. A text-derived identity is separate
+    # from the native digest, including its captured collation metadata.
+    proc mysql_sql_text {record} {
+        set nulls [expr {[dict exists $record _nulls] ? [dict get $record _nulls] : {}}]
+        foreach col {sql_text digest_text} {
+            if {[dict exists $record $col] && $col ni $nulls} {
+                set text [dict get $record $col]
+                if {[string trim $text] ne ""} {return $text}
+            }
+        }
+        return ""
+    }
+
+    proc _ror32 {x n} {
+        expr {(($x >> $n) | ($x << (32-$n))) & 0xffffffff}
+    }
+
+    # Portable SHA-256 with no additional runtime package dependency.
+    # Cache normalized templates, not variable literal values in calls.
+    proc _sha256 {text} {
+        set bytes [encoding convertto utf-8 $text]
+        set bits [expr {8*[string length $bytes]}]
+        ::append bytes [binary format H2 80]
+        set padding [expr {(56-[string length $bytes]%64+64)%64}]
+        ::append bytes [string repeat [binary format H2 00] $padding]
+        ::append bytes [binary format I2 [list [expr {$bits >> 32}] [expr {$bits & 0xffffffff}]]]
+        set h {0x6a09e667 0xbb67ae85 0x3c6ef372 0xa54ff53a 0x510e527f 0x9b05688c 0x1f83d9ab 0x5be0cd19}
+        set k {
+            0x428a2f98 0x71374491 0xb5c0fbcf 0xe9b5dba5 0x3956c25b 0x59f111f1 0x923f82a4 0xab1c5ed5
+            0xd807aa98 0x12835b01 0x243185be 0x550c7dc3 0x72be5d74 0x80deb1fe 0x9bdc06a7 0xc19bf174
+            0xe49b69c1 0xefbe4786 0x0fc19dc6 0x240ca1cc 0x2de92c6f 0x4a7484aa 0x5cb0a9dc 0x76f988da
+            0x983e5152 0xa831c66d 0xb00327c8 0xbf597fc7 0xc6e00bf3 0xd5a79147 0x06ca6351 0x14292967
+            0x27b70a85 0x2e1b2138 0x4d2c6dfc 0x53380d13 0x650a7354 0x766a0abb 0x81c2c92e 0x92722c85
+            0xa2bfe8a1 0xa81a664b 0xc24b8b70 0xc76c51a3 0xd192e819 0xd6990624 0xf40e3585 0x106aa070
+            0x19a4c116 0x1e376c08 0x2748774c 0x34b0bcb5 0x391c0cb3 0x4ed8aa4a 0x5b9cca4f 0x682e6ff3
+            0x748f82ee 0x78a5636f 0x84c87814 0x8cc70208 0x90befffa 0xa4506ceb 0xbef9a3f7 0xc67178f2
+        }
+        for {set offset 0} {$offset < [string length $bytes]} {incr offset 64} {
+            binary scan $bytes [format {@%dIu16} $offset] w
+            for {set i 16} {$i < 64} {incr i} {
+                set x [lindex $w [expr {$i-15}]]
+                set y [lindex $w [expr {$i-2}]]
+                set s0 [expr {[_ror32 $x 7] ^ [_ror32 $x 18] ^ ($x >> 3)}]
+                set s1 [expr {[_ror32 $y 17] ^ [_ror32 $y 19] ^ ($y >> 10)}]
+                lappend w [expr {([lindex $w [expr {$i-16}]]+$s0+[lindex $w [expr {$i-7}]]+$s1)&0xffffffff}]
+            }
+            lassign $h a b c d e f g z
+            foreach wi $w ki $k {
+                set s1 [expr {[_ror32 $e 6] ^ [_ror32 $e 11] ^ [_ror32 $e 25]}]
+                set ch [expr {($e & $f) ^ ((~$e) & $g)}]
+                set t1 [expr {($z+$s1+$ch+$ki+$wi)&0xffffffff}]
+                set s0 [expr {[_ror32 $a 2] ^ [_ror32 $a 13] ^ [_ror32 $a 22]}]
+                set maj [expr {($a & $b) ^ ($a & $c) ^ ($b & $c)}]
+                set t2 [expr {($s0+$maj)&0xffffffff}]
+                set z $g; set g $f; set f $e; set e [expr {($d+$t1)&0xffffffff}]
+                set d $c; set c $b; set b $a; set a [expr {($t1+$t2)&0xffffffff}]
+            }
+            set next {}
+            foreach x $h y [list $a $b $c $d $e $f $g $z] {lappend next [expr {($x+$y)&0xffffffff}]}
+            set h $next
+        }
+        set result ""
+        foreach x $h {::append result [format %08x $x]}
+        return $result
+    }
+
+    variable text_ids {}
+    proc _text_id {canonical} {
+        variable text_ids
+        if {[dict exists $text_ids $canonical]} {return [dict get $text_ids $canonical]}
+        set id "text:[_sha256 $canonical]"
+        if {[dict size $text_ids] >= 512} {set text_ids {}}
+        dict set text_ids $canonical $id
+        return $id
+    }
+
+    # Approximate template, not a replacement for the server SQL parser.
+    # Normalize numbers and single-quoted literals; preserve identifiers,
+    # comments and ambiguous double-quoted tokens.
+    proc sql_text_key {sql} {
+        set number {(?:0[xX][0-9a-fA-F]+|0[bB][01]+|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)}
+        set pattern {`(?:``|[^`])*`|"(?:""|\\.|[^"\\])*"|'(?:''|\\.|[^'\\])*'|/\*(?:[^*]|\*+[^*/])*\*+/|--[ \t][^\r\n]*|#[^\r\n]*|}
+        ::append pattern $number {(?![[:alnum:]_$])|[[:alnum:]_$]+|\S}
+        set tokens {}
+        foreach token [regexp -all -inline -- $pattern $sql] {
+            if {$token in {"'" "\"" "`"}} {
+                return [_text_id [list raw $sql]]
+            }
+            if {[string index $token 0] eq "'" || [regexp -- [format {^%s$} $number] $token]} {
+                lappend tokens ?
+            } else {
+                lappend tokens $token
+            }
+        }
+        return [_text_id [list normalized {*}$tokens]]
+    }
+
+    proc mysql_sql_identity {record} {
+        if {[dict exists $record _ash_sql_id]} {return [dict get $record _ash_sql_id]}
+        set nulls [expr {[dict exists $record _nulls] ? [dict get $record _nulls] : {}}]
+        if {[dict exists $record digest] && "digest" ni $nulls && [dict get $record digest] ne ""} {
+            return [dict get $record digest]
+        }
+        set text [mysql_sql_text $record]
+        if {$text eq ""} {return ""}
+        return [sql_text_key $text]
+    }
+
     proc begin {db jobid database metadata} {
         init $db
         if {![$db onecolumn {SELECT count(*) FROM JOBMAIN WHERE jobid=$jobid}]} {
@@ -82,6 +191,10 @@ namespace eval ashstore {
                 error "ASH transfer requires its database timestamp in _epoch"
             }
             set sql_id [getfirst $record {queryid QueryID query_id digest}]
+            if {$source eq "samples" && [dict exists $record ash_id] && [dict exists $record digest]} {
+                set sql_id [mysql_sql_identity $record]
+                dict set record _ash_sql_id $sql_id
+            }
             set session_id [getfirst $record {pid processlist_id thread_id}]
             set event_type [getfirst $record {wait_event_type}]
             set event_name [getfirst $record {wait_event}]

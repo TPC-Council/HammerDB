@@ -116,8 +116,19 @@ namespace eval jobs {
           AND source='samples' AND sample_time >= $begin AND sample_time <= $end}]
     }
     if {$count > 250000} {error "ASH selection exceeds 250000 samples; choose a narrower window. All samples remain stored."}
+    # Old archives have no indexed text-derived SQL ID. Derive it from
+    # retained samples read-only; new captures use the indexed ID.
+    set historical_text_detail [expr {$detail_only &&
+      [dict get $metadata database] in {mysql maria vsql} &&
+      [dict exists $options sql_id] &&
+      [string match "text:*" [dict get $options sql_id]] &&
+      [::ashstore::getfirst $metadata {sql_identity}] ne "text_fallback_v1"}]
     if {$legacy} {
-      set samples [::ashstore::legacy_samples $db $jobid $begin $end $options]
+      set sample_options $options
+      if {$historical_text_detail} {dict unset sample_options sql_id}
+      set samples [::ashstore::legacy_samples $db $jobid $begin $end $sample_options]
+    } elseif {$historical_text_detail} {
+      set samples [::ashstore::rows $db $jobid samples $begin $end]
     } elseif {$detail_only} {
       foreach {kind key} {sql_id sql_id event_id event_name session_id session_id} {
         if {[dict exists $options $kind]} {
@@ -127,6 +138,15 @@ namespace eval jobs {
       }
     } else {
       set samples [::ashstore::rows $db $jobid samples $begin $end]
+    }
+    if {$historical_text_detail} {
+      set matching {}
+      foreach sample $samples {
+        if {[::ashstore::mysql_sql_identity $sample] eq [dict get $options sql_id]} {
+          lappend matching $sample
+        }
+      }
+      set samples $matching
     }
     # Read only the most recent complete native statistics snapshot at/before
     # the selected end, rather than concatenating every 60-second snapshot.
@@ -184,7 +204,11 @@ namespace eval jobs {
         ORDER BY sample_time DESC LIMIT 1
       }]
       if {$latest_sql ne ""} {
-        set text [::ashstore::getfirst $latest_sql {query sql_text} ""]
+        if {[dict get $metadata database] eq "pg"} {
+          set text [::ashstore::getfirst $latest_sql {query sql_text} ""]
+        } else {
+          set text [::ashstore::mysql_sql_text $latest_sql]
+        }
         if {$text ne ""} {dict set report sql_text $text}
       }
     }

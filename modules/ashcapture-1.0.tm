@@ -408,7 +408,7 @@ proc ::ashcapture::bootstrap {path jobid config key} {
             set names {}
             dict for {field values} $comparison {dict set names $field [dict get $values collation]}
             package require ashreplay
-            ashstore::update_metadata ::ashcapture::store $jobid [dict create comparison_collations $names single_session_samples 1 sample_deduplication legacy_rank]
+            ashstore::update_metadata ::ashcapture::store $jobid [dict create comparison_collations $names single_session_samples 1 sample_deduplication legacy_rank sql_identity text_fallback_v1]
         } else {
             thread::send $native_worker [list apply {{handle} {
                 set valid 0
@@ -526,6 +526,7 @@ proc ::ashcapture::deduplicate_samples {records} {
     set winners {}
     set ranks {}
     set keys {}
+    set sql_rows {}
     set ordinal 0
     foreach row $records {
         set session [ashstore::getfirst $row {pid processlist_id thread_id}]
@@ -539,6 +540,12 @@ proc ::ashcapture::deduplicate_samples {records} {
             default {set priority 0}
         }
         set id [dict get $row ash_id]
+        if {[ashstore::mysql_sql_text $row] ne ""} {
+            set sqlkey [list $key [ashstore::getfirst $row {wait_event_type}] $event]
+            if {![dict exists $sql_rows $sqlkey] || $id >= [lindex [dict get $sql_rows $sqlkey] 0]} {
+                dict set sql_rows $sqlkey [list $id $ordinal]
+            }
+        }
         if {![dict exists $ranks $key]} {
             set replace 1
         } else {
@@ -555,7 +562,17 @@ proc ::ashcapture::deduplicate_samples {records} {
     set retained {}
     set ordinal 0
     foreach row $records key $keys {
-        if {[dict get $winners $key] == $ordinal} {lappend retained $row}
+        if {[dict get $winners $key] == $ordinal} {
+            # Retain the selected wait exactly. Recover SQL only from another
+            # joined row with the same session, timestamp and exact wait.
+            if {[ashstore::mysql_sql_text $row] eq "" && [ashstore::getfirst $row {digest}] eq ""} {
+                set sqlkey [list $key [ashstore::getfirst $row {wait_event_type}] [ashstore::getfirst $row {wait_event}]]
+                if {[dict exists $sql_rows $sqlkey]} {
+                    set row [lindex $records [lindex [dict get $sql_rows $sqlkey] 1]]
+                }
+            }
+            lappend retained $row
+        }
         incr ordinal
     }
     return $retained
@@ -834,7 +851,11 @@ proc ::ashcapture::capture_plans {} {
             WHERE jobid=$jobid AND source='samples' AND sql_id=$sql_id
             ORDER BY sample_time DESC, row_order DESC LIMIT 1}]
         if {$payload eq ""} continue
-        set text [ashstore::getfirst $payload {query sql_text}]
+        if {$::ashcapture::provider eq "pg"} {
+            set text [ashstore::getfirst $payload {query sql_text}]
+        } else {
+            set text [ashstore::mysql_sql_text $payload]
+        }
         set database [ashstore::getfirst $payload {datname db}]
         lappend candidates [dict create query_id $sql_id _epoch $run_end sql_text $text database $database]
     }
