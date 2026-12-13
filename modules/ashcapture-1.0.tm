@@ -394,21 +394,8 @@ proc ::ashcapture::bootstrap {path jobid config key} {
             set ::ashcapture::own_event $own_event
             set ::ashcapture::changed_scheduler $changed_scheduler
             if {$provider eq "maria"} {set_mariacursors} else {set_mysqlcursors}
-            set comparison [thread::send $native_worker [list apply {{handle driver} {
-                set names [${driver}::sel $handle {SELECT COLLATION(CONCAT((SELECT digest FROM hammerdb_ash.active_session_history LIMIT 1),(SELECT DIGEST FROM performance_schema.events_statements_summary_by_digest LIMIT 1))), CHARSET(CONCAT((SELECT digest FROM hammerdb_ash.active_session_history LIMIT 1),(SELECT DIGEST FROM performance_schema.events_statements_summary_by_digest LIMIT 1))), COLLATION(CONCAT((SELECT digest_text FROM hammerdb_ash.active_session_history LIMIT 1),(SELECT DIGEST_TEXT FROM performance_schema.events_statements_summary_by_digest LIMIT 1))), CHARSET(CONCAT((SELECT digest_text FROM hammerdb_ash.active_session_history LIMIT 1),(SELECT DIGEST_TEXT FROM performance_schema.events_statements_summary_by_digest LIMIT 1)))} -flatlist]
-                set result {}
-                foreach field {digest digest_text} {collation charset} $names {
-                    if {![regexp {^[A-Za-z0-9_]+$} $collation]} {error "Native ASH comparison collation unavailable"}
-                    if {![regexp {^[A-Za-z0-9_]+$} $charset]} {error "Native ASH comparison character set unavailable"}
-                    dict set result $field [dict create collation $collation charset $charset]
-                }
-                return $result
-            }} $::public(handle) $driver]]
-            set ::ashcapture::comparison $comparison
-            set names {}
-            dict for {field values} $comparison {dict set names $field [dict get $values collation]}
             package require ashreplay
-            ashstore::update_metadata ::ashcapture::store $jobid [dict create comparison_collations $names single_session_samples 1 sample_deduplication legacy_rank sql_identity text_fallback_v1]
+            ashstore::update_metadata ::ashcapture::store $jobid [dict create single_session_samples 1 sample_deduplication legacy_rank sql_identity text_fallback_v1]
         } else {
             thread::send $native_worker [list apply {{handle} {
                 set valid 0
@@ -459,51 +446,13 @@ proc ::ashcapture::setup_queries {} {
         set ::public(sql,capture_samples) {SELECT ash.*, EXTRACT(EPOCH FROM ash.ash_time) AS _epoch, TO_CHAR(ash.ash_time,'J') AS _day, TO_CHAR(ash.ash_time,'SSSS') AS _seconds, (SELECT string_agg(key, ',') FROM json_each(row_to_json(ash)) WHERE value::text='null') AS _nulls_csv FROM pg_active_session_history ash WHERE EXTRACT(EPOCH FROM ash.ash_time) >= $::ashcapture::last_epoch $::ashcapture::end_predicate ORDER BY ash.ash_time}
         set ::public(sql,capture_stats) {SELECT stats.*, EXTRACT(EPOCH FROM clock_timestamp()) AS _epoch, (SELECT string_agg(key, ',') FROM json_each(row_to_json(stats)) WHERE value::text='null') AS _nulls_csv FROM pg_stat_statements_history stats}
     } else {
-        set ::public(sql,capture_clock) {SELECT UNIX_TIMESTAMP(NOW(6)) AS _epoch, @@session.time_zone AS timezone, @@system_time_zone AS system_timezone, TIMESTAMPDIFF(SECOND,UTC_TIMESTAMP(),NOW()) AS utc_offset_seconds, @@collation_connection AS collation_connection, @@collation_server AS collation_server}
+        set ::public(sql,capture_clock) {SELECT UNIX_TIMESTAMP(NOW(6)) AS _epoch, @@session.time_zone AS timezone, @@system_time_zone AS system_timezone, TIMESTAMPDIFF(SECOND,UTC_TIMESTAMP(),NOW()) AS utc_offset_seconds}
         set nulls {}
         foreach col $nullcols {lappend nulls "IF(ash.$col IS NULL,'$col',NULL)"}
         set nullsql "CONCAT_WS(',',[join $nulls ,])"
-        set weights {}
-        foreach col {sql_text wait_event command user host digest digest_text wait_event_type} {
-            lappend weights {*}[mysql_text_metadata ash $col]
-        }
-        lappend weights "HEX(WEIGHT_STRING(CONCAT(COALESCE(LEFT(ash.wait_event_type,0),''),'CPU'))) AS _weight_cpu"
-        # Transfer native predicate truth from the authoritative query catalog.
-        set patterns {}
-        foreach key [array names ::public sql,*] {
-            foreach {match pattern} [regexp -all -inline {wait_event_type\s+LIKE\s+'([^']+)'} $::public($key)] {
-                if {$pattern ni $patterns} {lappend patterns $pattern}
-            }
-        }
-        foreach pattern $patterns {
-            set hex [binary encode hex [encoding convertto utf-8 $pattern]]
-            lappend weights "(ash.wait_event_type LIKE '$pattern') AS _like_$hex"
-        }
-        foreach col {digest digest_text} {lappend weights {*}[mysql_comparison_metadata ash $col]}
-        set weightsql [join $weights ,]
-        set ::public(sql,capture_samples) "SELECT ash.*, UNIX_TIMESTAMP(ash.ash_time) AS _epoch, TO_DAYS(ash.ash_time) AS _day, TIME_TO_SEC(TIME(ash.ash_time)) AS _seconds, ((TO_DAYS(ash.ash_time)-719528)*86400+TIME_TO_SEC(TIME(ash.ash_time))-UNIX_TIMESTAMP(ash.ash_time)) AS _utc_offset_seconds, $nullsql AS _nulls_csv, $weightsql FROM hammerdb_ash.active_session_history ash WHERE ash.ash_id > \$::ashcapture::last_id AND UNIX_TIMESTAMP(ash.ash_time) >= \$::ashcapture::run_start \$::ashcapture::end_predicate ORDER BY ash.ash_id"
-        set statmeta {}
-        foreach col {DIGEST DIGEST_TEXT} {lappend statmeta {*}[mysql_text_metadata stats $col] {*}[mysql_comparison_metadata stats $col]}
-        set ::public(sql,capture_stats) "SELECT stats.*, UNIX_TIMESTAMP(NOW(6)) AS _epoch, [join $statmeta ,], CONCAT_WS(',',IF(stats.DIGEST IS NULL,'DIGEST',NULL),IF(stats.DIGEST_TEXT IS NULL,'DIGEST_TEXT',NULL),IF(stats.SCHEMA_NAME IS NULL,'SCHEMA_NAME',NULL)) AS _nulls_csv FROM performance_schema.events_statements_summary_by_digest stats"
+        set ::public(sql,capture_samples) "SELECT ash.*, UNIX_TIMESTAMP(ash.ash_time) AS _epoch, TO_DAYS(ash.ash_time) AS _day, TIME_TO_SEC(TIME(ash.ash_time)) AS _seconds, ((TO_DAYS(ash.ash_time)-719528)*86400+TIME_TO_SEC(TIME(ash.ash_time))-UNIX_TIMESTAMP(ash.ash_time)) AS _utc_offset_seconds, $nullsql AS _nulls_csv FROM hammerdb_ash.active_session_history ash WHERE ash.ash_id > \$::ashcapture::last_id AND UNIX_TIMESTAMP(ash.ash_time) >= \$::ashcapture::run_start \$::ashcapture::end_predicate ORDER BY ash.ash_id"
+        set ::public(sql,capture_stats) "SELECT stats.*, UNIX_TIMESTAMP(NOW(6)) AS _epoch, CONCAT_WS(',',IF(stats.DIGEST IS NULL,'digest',NULL),IF(stats.DIGEST_TEXT IS NULL,'digest_text',NULL),IF(stats.SCHEMA_NAME IS NULL,'schema_name',NULL)) AS _nulls_csv FROM performance_schema.events_statements_summary_by_digest stats"
     }
-}
-# String weights and padding behavior are evaluated by the source server under
-# the actual column collation. Raw strings are retained unchanged.
-proc ::ashcapture::mysql_text_metadata {table column} {
-    set col "$table.$column"
-    set name [string tolower $column]
-    set empty "COALESCE(LEFT($col,0),'')"
-    set pad "(CONCAT($empty,'x') = CONCAT($empty,'x '))"
-    return [list "HEX(WEIGHT_STRING(CASE WHEN $pad THEN RTRIM($col) ELSE $col END)) AS _weight_$name" "COLLATION($col) AS _collation_$name" "$pad AS _pad_$name"]
-}
-proc ::ashcapture::mysql_comparison_metadata {table column} {
-    variable comparison
-    set name [string tolower $column]
-    set meta [dict get $comparison $name]
-    set col "(CONVERT($table.$column USING [dict get $meta charset]) COLLATE [dict get $meta collation])"
-    set empty "COALESCE(LEFT($col,0),'')"
-    set pad "(CONCAT($empty,'x') = CONCAT($empty,'x '))"
-    return [list "HEX(WEIGHT_STRING(CASE WHEN $pad THEN RTRIM($col) ELSE $col END)) AS _compare_weight_$name" "$pad AS _compare_pad_$name"]
 }
 proc ::ashcapture::before_poll {} {
     variable ns
@@ -521,7 +470,7 @@ proc ::ashcapture::update_predicates {} {
 }
 # Use the same ordering as ashstore::legacy_ranked and the offline cleanup.
 # The native event inserts a complete snapshot atomically. Preserve the entire
-# winning native row (including its original SQL text, digest and collation).
+# winning native row (including its original SQL text and digest).
 proc ::ashcapture::deduplicate_samples {records} {
     set winners {}
     set ranks {}

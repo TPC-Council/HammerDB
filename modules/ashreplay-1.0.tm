@@ -243,8 +243,8 @@ proc ::ashreplay::_chart_compare {left right} {
 }
 
 proc ::ashreplay::_dialect {database cursor sql} {
-    # Only temporal syntax and numeric affinity are adapted. CASE, grouping,
-    # window functions, native score expressions and predicates stay upstream.
+    # Adapt temporal syntax, numeric affinity and ASH identity comparisons.
+    # Preserve the desktop grouping and wait categories.
     set map [list \
         {to_timestamp('$public(ash,beg)','J SSSS')} {$ash_begin} \
         {to_timestamp('$public(ash,end)','J SSSS')} {$ash_end} \
@@ -275,6 +275,10 @@ proc ::ashreplay::_dialect {database cursor sql} {
         lappend map {$public(ash,sqlid)} {ash_sql_id = $ash_sql_id} \
             {$public(ashsql,sqlovertimeid)} {ash_sql_id = $ash_sql_id}
         set sql [string map $map $sql]
+        # Instrument names are protocol identifiers, not linguistic strings.
+        # The desktop uses only fixed ASCII prefixes for wait-event LIKE.
+        # GLOB is case-sensitive in SQLite without a server collation or pragma.
+        regsub -all -nocase {wait_event_type\s+LIKE\s+'([a-z/]+)%'} $sql {wait_event_type GLOB '\1*'} sql
         if {$cursor eq "ash_sqldetails"} {
             set sql [string map {{digest as QueryID} {ash_sql_id as QueryID}
                 {digest IS NOT NULL} {ash_sql_id IS NOT NULL}
@@ -303,116 +307,20 @@ proc ::ashreplay::_dialect {database cursor sql} {
 proc ::ashreplay::_normal_row {row} {
     set result {}
     dict for {key value} $row {dict set result [string tolower $key] $value}
+    # Legacy stats recorded uppercase names in the SQL NULL list.
+    if {[dict exists $result _nulls]} {
+        dict set result _nulls [lmap col [dict get $result _nulls] {string tolower $col}]
+    }
     return $result
 }
 
-proc ::ashreplay::_collation {id name left right} {
-    variable contexts
-    if {$left eq $right} {return 0}
-    set keys [dict get $contexts $id weights $name]
-    foreach value [list $left $right] {
-        if {![dict exists $keys $value]} {
-            # TclSQLite ignores exceptions raised by collation callbacks. Mark
-            # the entire query invalid and discard its rows after execution.
-            dict set contexts $id collation_error "ASH native collation '$name' has no recorded comparison key for a selected value"
-            return 0
-        }
+# Preserve the existing PostgreSQL prerequisite. MySQL-family archives
+# deliberately ignore all legacy collation, weight, padding and LIKE metadata.
+# ASH identifiers and SQL text are replayed as exact SQLite TEXT values.
+proc ::ashreplay::_validate_source {database metadata} {
+    if {$database eq "pg" && [_get $metadata source_collation ""] ni {binary deterministic}} {
+        error "ASH PostgreSQL replay requires captured deterministic source collations; nondeterministic or unknown collations cannot be replayed faithfully"
     }
-    return [string compare [dict get $keys $left] [dict get $keys $right]]
-}
-
-proc ::ashreplay::_like {id pattern value} {
-    variable contexts
-    if {$value eq ""} {return 0}
-    if {![dict exists $contexts $id likes $pattern $value]} {
-        error "ASH native LIKE predicate was not recorded for this source value"
-    }
-    return [dict get $contexts $id likes $pattern $value]
-}
-
-proc ::ashreplay::_collations {handle id samples stats metadata} {
-    variable contexts
-    set database [dict get $contexts $id database]
-    set source [_get $metadata source_collation ""]
-    if {$database eq "pg"} {
-        # PostgreSQL deterministic collations distinguish different byte strings
-        # for equality. Its count-only ORDER BY leaves equal-count ties unspecified.
-        if {$source ni {binary deterministic}} {
-            error "ASH PostgreSQL replay requires captured deterministic source collations; nondeterministic or unknown collations cannot be replayed faithfully"
-        }
-        return
-    }
-    if {$source eq "binary"} {
-        # SQLite's default LIKE is ASCII-insensitive even on BINARY columns.
-        $handle eval {PRAGMA case_sensitive_like=ON}
-        return
-    }
-    set columns {sql_text wait_event command user host digest digest_text wait_event_type}
-    set weights {}; set names {}; set likes {}
-    foreach raw [concat $samples $stats] {
-        set row [_normal_row $raw]
-        foreach column $columns {
-            if {![dict exists $row $column] || $column in [_get $row _nulls {}]} {continue}
-            set value [dict get $row $column]
-            if {![dict exists $row _collation_$column] || ![dict exists $row _weight_$column]} {
-                error "ASH native collation and weight for '$column' were not captured; faithful replay is unavailable"
-            }
-            set name [dict get $row _collation_$column]
-            if {$name eq ""} {error "ASH native collation for '$column' is unavailable"}
-            set weight [string toupper [dict get $row _weight_$column]]
-            if {![regexp {^(?:[0-9A-F]{2})*$} $weight]} {error "ASH native collation weight is invalid"}
-            # WEIGHT_STRING alone retains trailing-space keys for PAD SPACE.
-            # Capture records whether it used native RTRIM weights after a
-            # native equality probe; never infer this from a collation name.
-            if {![dict exists $row _pad_$column]} {
-                error "ASH native padding semantics for '$column' were not captured"
-            }
-            if {[dict exists $weights $name $value] && [dict get $weights $name $value] ne $weight} {
-                error "ASH native collation keys disagree across recorded snapshots"
-            }
-            dict set weights $name $value $weight
-            dict set names $column $name 1
-            if {$column eq "wait_event_type" && [dict exists $row _weight_cpu]} {
-                dict set weights $name CPU [string toupper [dict get $row _weight_cpu]]
-            }
-        }
-        dict for {key truth} $row {
-            if {[regexp {^_like_([0-9a-f]+)$} $key -> hex]} {
-                if {![dict exists $row wait_event_type] || "wait_event_type" in [_get $row _nulls {}]} {continue}
-                if {$truth ni {0 1}} {error "ASH native LIKE result is invalid"}
-                if {[catch {encoding convertfrom utf-8 [binary decode hex $hex]} pattern]} {error "ASH native LIKE pattern is invalid"}
-                set value [dict get $row wait_event_type]
-                if {[dict exists $likes $pattern $value] && [dict get $likes $pattern $value] ne $truth} {
-                    error "ASH native LIKE results disagree across recorded snapshots"
-                }
-                dict set likes $pattern $value $truth
-            }
-        }
-        dict for {column name} [_get $metadata comparison_collations {}] {
-            if {$column ni {digest digest_text}} {error "Invalid ASH native comparison column"}
-            if {![dict exists $row $column] || $column in [_get $row _nulls {}]} {continue}
-            if {![dict exists $row _compare_weight_$column] || ![dict exists $row _compare_pad_$column]} {
-                error "ASH native cross-collation comparison key for '$column' was not captured"
-            }
-            set weight [string toupper [dict get $row _compare_weight_$column]]
-            if {![regexp {^(?:[0-9A-F]{2})*$} $weight]} {error "Invalid ASH native comparison weight"}
-            set value [dict get $row $column]
-            if {[dict exists $weights $name $value] && [dict get $weights $name $value] ne $weight} {
-                error "ASH native comparison weights disagree"
-            }
-            dict set weights $name $value $weight
-        }
-    }
-    dict set contexts $id weights $weights
-    dict set contexts $id likes $likes
-    set collations {}; set index 0
-    dict for {name keys} $weights {
-        set sqlname ash_native_[incr index]
-        $handle collate $sqlname [list ::ashreplay::_collation $id $name]
-        dict set collations $name $sqlname
-    }
-    dict set contexts $id collations $collations
-    $handle function like [list ::ashreplay::_like $id]
 }
 
 proc ::ashreplay::_insert {handle table rows required id} {
@@ -458,18 +366,6 @@ proc ::ashreplay::_insert {handle table rows required id} {
     set numeric {ash_time xact_start pid processlist_id calls total_exec_time rows shared_blks_hit shared_blks_read shared_blks_dirtied shared_blks_written local_blks_hit local_blks_read local_blks_dirtied local_blks_written temp_blks_read temp_blks_written blk_read_time blk_write_time plans total_plan_time wal_records wal_fpi wal_bytes count_star sum_timer_wait sum_rows_affected sum_rows_sent sum_rows_examined sum_created_tmp_tables sum_created_tmp_disk_tables sum_select_scan sum_select_full_join sum_sort_rows sum_no_index_used}
     foreach column $columns {
         set declaration "\"$column\" [expr {$column in $numeric ? "NUMERIC" : "TEXT"}]"
-        set native {}
-        foreach row $normalized {
-            if {[dict exists $row _collation_$column] && [dict get $row _collation_$column] ni $native} {
-                lappend native [dict get $row _collation_$column]
-            }
-        }
-        if {[llength $native]} {
-            if {[llength $native] != 1} {
-                error "ASH source column '$column' changed collation; faithful historical replay is unavailable"
-            }
-            append declaration " COLLATE [dict get $contexts $id collations [lindex $native 0]]"
-        }
         lappend declarations $declaration
     }
     $handle eval "CREATE TABLE $table ([join $declarations ,])"
@@ -516,7 +412,7 @@ proc ::ashreplay::_open {database samples stats metadata options} {
     dict set contexts $id [dict create database $database timezone $timezone now $now parts {} begin $begin end $end bucket $bucket]
     sqlite3 $handle :memory:
     try {
-        _collations $handle $id $samples $stats $metadata
+        _validate_source $database $metadata
         $handle function ash_now [list ::ashreplay::_now $id]
         $handle function ash_to_char [list ::ashreplay::_to_char $id]
         $handle function ash_to_days [list ::ashreplay::_to_days $id]
@@ -579,28 +475,22 @@ proc ::ashreplay::_query {id handle database cursor metadata options} {
         if {[string match "text:*" $ash_sql_id] || $ash_sql_id eq ""} {return {}}
         set union [string first "UNION ALL" $sql]
         set finish [string first ") combined ORDER BY calls DESC LIMIT 1" $sql]
-        if {$union >= 0 && $finish > $union} {
-            set sql [string replace $sql $union [expr {$finish-1}] ""]
+        set text_fallback [string first "OR DIGEST_TEXT IN (" $sql]
+        if {$text_fallback < 0 || $union <= $text_fallback || $finish <= $union} {
+            error "Unexpected native SQL statistics query"
         }
-        dict for {column name} [_get $metadata comparison_collations {}] {
-            if {![dict exists $contexts $id collations $name]} {continue}
-            set collation [dict get $contexts $id collations $name]
-            set upper [string toupper $column]
-            set sql [string map [list "$upper IN (" "$upper COLLATE $collation IN ("] $sql]
-        }
+        set sql [string replace $sql $text_fallback [expr {$finish-1}] ""]
     }
     if {$ash_sql_id eq ""} {
         set column [expr {$database eq "pg" ? "queryid" : "ash_sql_id"}]
         set sql [string map [list "$column = \$ash_sql_id" "$column IS NULL"] $sql]
     }
     set rows {}
-    dict set contexts $id collation_error ""
     $handle eval $sql row {
         set result {}
         foreach column $row(*) {dict set result [string tolower $column] $row($column)}
         lappend rows $result
     }
-    if {[dict get $contexts $id collation_error] ne ""} {error [dict get $contexts $id collation_error]}
     return $rows
 }
 
