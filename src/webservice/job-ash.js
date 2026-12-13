@@ -54,7 +54,6 @@
     const bounds = root.querySelector('.hdb-ash-window');
     const inspector = root.querySelector('.hdb-ash-inspector-body');
     const inspectorTitle = root.querySelector('.hdb-ash-inspector-title');
-    const limitations = root.querySelector('.hdb-ash-limitations');
     const workspace = root.querySelector('.hdb-ash-workspace');
     const range = root.querySelector('.hdb-ash-range');
     const rangeBegin = root.querySelector('[data-ash-range-begin]');
@@ -139,7 +138,7 @@
       chart.replaceChildren();
       const points = (report.chart || []).filter(r => valid(r.begin) && valid(r.end) && valid(r.aas) && Number(r.end) > Number(r.begin));
       if (!points.length) {
-        chart.append(attr('p', {'class': 'hdb-ash-empty'}, 'No chart samples were captured for this Job.'));
+        chart.append(attr('p', {'class': 'hdb-ash-empty'}, 'No ASH samples'));
         legend.replaceChildren();
         return;
       }
@@ -481,7 +480,7 @@
     function paintPane(kind, rows) {
       const parent=panes[kind]; parent.replaceChildren();
       if(!Array.isArray(rows)||!rows.length) {
-        parent.append(attr('p',{'class':'hdb-ash-empty'},'No ASH activity in this selection.'));
+        parent.append(attr('p',{'class':'hdb-ash-empty'},'No activity'));
         return;
       }
       const max=Math.max(1,...rows.map(r=>num(field(r,'total'))));
@@ -539,14 +538,11 @@
       const rows=report.session_sql||[];
       parent.append(attr('h4',{},'SQL statements sampled in this session'));
       if(!rows.length) {
-        addText(parent,'No SQL IDs were recorded for this session. Background or idle activity may not have an associated statement.','hdb-ash-empty');
+        addText(parent,'No SQL activity','hdb-ash-empty');
         return;
       }
       const total=num(report.session_sql_count)||rows.length;
-      if(total>rows.length)addText(parent,'Showing '+rows.length+' of '+total+' SQL IDs, ordered by sampled activity.','hdb-ash-help');
-      if(mode==='stats')addText(parent,
-        'SQL statistics are associated with each SQL ID, not exclusively with this session. They use the recorded native statistics snapshot.',
-        'hdb-ash-help');
+      if(total>rows.length)addText(parent,rows.length+' of '+total+' SQL IDs','hdb-ash-help');
       for(const row of rows) {
         const id=field(row,'queryid');
         const identifier=id===undefined||id===null||id===''?'NULL SQL ID':String(id);
@@ -564,16 +560,12 @@
         if(mode==='text') {
           const statement=field(row,'sql_text');
           if(statement!==undefined && statement!==null && String(statement).trim()!=='') {
-            if(field(row,'text_source')==='digest_text')
-              addText(block,'Normalized SQL digest text (full statement not captured):','hdb-ash-help');
             addCode(block,String(statement));
-          } else addText(block,'No SQL text was captured for this SQL ID.','hdb-ash-empty');
+          } else addText(block,'No SQL text','hdb-ash-empty');
         } else {
           const stats=(report.session_sql_stats||[]).filter(item=>String(field(item,'queryid'))===String(id));
           if(stats.length)addTable(block,stats,['statistic','total','per_exec','per_row']);
-          else addText(block,id===undefined||id===null||id===''?
-            'No SQL statistics are available for a NULL SQL ID.':'No native SQL statistics were recorded for this SQL ID.',
-            'hdb-ash-empty');
+          else addText(block,'No SQL statistics','hdb-ash-empty');
         }
         parent.append(block);
       }
@@ -613,17 +605,15 @@
             if (statement !== undefined && statement !== null && String(statement).trim() !== '') {
               addCode(block,String(statement));
             } else {
-              addText(block,'No SQL text was recorded for this activity'+
-                (field(row,'backend_type') ? ' ('+field(row,'backend_type')+').' : '.'),
-                'hdb-ash-empty');
+              addText(block,'No SQL text','hdb-ash-empty');
             }
             inspector.append(block);
           }
-        } else addText(inspector,'No captured SQL statements for this event.','hdb-ash-empty');
+        } else addText(inspector,'No SQL activity','hdb-ash-empty');
       } else if(view==='session') {
         addMetric(inspector,'Session ID',selectedID);
         const row=(r.session_details||[])[0];
-        if(!row)addText(inspector,'No saved samples for this session in the selected time window.','hdb-ash-empty');
+        if(!row)addText(inspector,'No session activity','hdb-ash-empty');
         else {
           for(const name of ['usename','application_name','pid','total','percent'])
             if(field(row,name)!==undefined)addMetric(inspector,name.replace(/_/g,' '),field(row,name));
@@ -639,36 +629,32 @@
       } else if(view==='sql-text') {
         addMetric(inspector,'SQL ID',selection.sql_id===undefined?'Select a SQL statement':selection.sql_id===''?'NULL':selection.sql_id);
         if(r.sql_text)addCode(inspector,r.sql_text);
-        else addText(inspector,selection.sql_id!==undefined?'No SQL text was captured for this statement.':'Select a SQL statement to see its captured text.','hdb-ash-empty');
+        else addText(inspector,selection.sql_id!==undefined?'No SQL text':'Select a SQL statement','hdb-ash-empty');
       } else if(view==='sql-plan') {
         if(focus!=='sql'||selection.sql_id===undefined) {
-          addText(inspector,'Select a SQL statement to view its captured EXPLAIN plan.','hdb-ash-empty');
+          addText(inspector,'Select a SQL statement','hdb-ash-empty');
         } else {
           addMetric(inspector,'SQL ID',selection.sql_id||'NULL');
           if(r.sql_plan) {
-            addText(inspector,r.plan_message||'Estimated native EXPLAIN collected after the benchmark.','hdb-ash-help');
             addCode(inspector,r.sql_plan);
           } else {
-            addText(inspector,r.plan_message||'No EXPLAIN plan was captured for this statement.','hdb-ash-empty');
+            addText(inspector,r.plan_message||'No EXPLAIN plan','hdb-ash-empty');
           }
         }
       } else if(view==='sql-io') {
         const rows=(r.sql_io && r.sql_io.length) ? r.sql_io :
           (r.events||[]).filter(row=>key(category(row))==='io');
         inspector.append(attr('h4',{},'Recorded I/O waits'));
-        if(!rows.length)addText(inspector,'No captured I/O waits for this selection.','hdb-ash-empty');
+        if(!rows.length)addText(inspector,'No I/O waits','hdb-ash-empty');
         else addTable(inspector,rows,['wait_event','total']);
       } else if(view==='sql-stats') {
         const rows=r.sql_statistics&&r.sql_statistics.length?r.sql_statistics:[];
         if(rows.length)addTable(inspector,rows,['statistic','total','per_exec','per_row']);
-        else if(typeof selection.sql_id==='string' && selection.sql_id.startsWith('text:')) {
-          addText(inspector,'This is a text-derived sampled SQL ID. No native digest execution statistics can be attributed reliably.','hdb-ash-empty');
-        } else addText(inspector,selection.sql_id!==undefined?'No SQL statistics snapshot was captured for this statement.':'Select a SQL statement to view its captured statistics.','hdb-ash-empty');
+        else addText(inspector,selection.sql_id!==undefined?'No SQL statistics':'Select a SQL statement','hdb-ash-empty');
       } else if(view==='cpu') {
         addMetric(inspector,'Driver-host CPU reference',r.driver_cpucount);
         addMetric(inspector,'Captured ASH samples',r.sample_count);
         addMetric(inspector,'Selected ASH samples',r.selected_sample_count);
-        addText(inspector,'This is the benchmark driver-host CPU reference from the Desktop metrics path, not database host utilisation.','hdb-ash-help');
         const cpu=(r.events||[]).filter(row=>key(category(row))==='cpu'||key(category(row))==='bcpu');
         if(cpu.length)addTable(inspector,cpu,['wait_event','total','percent']);
       }
@@ -746,10 +732,10 @@
       const available=!!report.available;
       root.classList.toggle('hdb-ash-unavailable',!available);
       status.textContent=available ? formatStatus(report) :
-        (report.message||'ASH was not collected for this Job.');
+        (report.message||'ASH was not collected.');
       if(!available) {
         chart.replaceChildren();legend.replaceChildren();bounds.textContent='';
-        workspace.hidden=true;range.hidden=true;limitations.replaceChildren();return;
+        workspace.hidden=true;range.hidden=true;return;
       }
       workspace.hidden=false;range.hidden=false;
       syncRange(report);
@@ -761,9 +747,6 @@
       paintPane('events',report.events);
       paintPane('sessions',report.sessions);
       inspect();
-      limitations.replaceChildren();
-      for(const message of report.limitations||[])
-        limitations.append(attr('li',{},message));
       if(report.state==='running')timer=setTimeout(()=>load(hasDetail()),15000);
     }
     root.querySelector('[data-ash-range-apply]').addEventListener('click',()=>{

@@ -621,19 +621,9 @@ proc ::ashreplay::report {database samples stats metadata options} {
             set delta [delta $first $last [dict get $contexts $id bucket]]
         } else {set delta [delta [expr {ceil($begin)}] [expr {ceil($end)}] [dict get $contexts $id bucket]]}
         set chart [_get $metadata chart_rows {}]
-        set limitations {}
-        if {$database ne "pg"} {
-            foreach row $sql {
-                if {[string match "text:*" [dict get $row queryid]]} {
-                    lappend limitations {Text-derived SQL IDs group sampled SQL approximately when a native digest is missing; they are not database digests or execution counts.}
-                    break
-                }
-            }
-        }
         if {![dict exists $metadata chart_rows]} {
             # This is one recorded refresh only, never an invented historical grid.
             set chart [_query $id $handle $database ash $metadata $options]
-            lappend limitations {Historical chart refresh rows were not captured; chart contains only the canonical query at recorded server_now.}
         }
         set selected_chart {}
         # The chart must never show sample intervals from a previous workload
@@ -662,13 +652,13 @@ proc ::ashreplay::report {database samples stats metadata options} {
         set io {}
         # The original Desktop SQL I/O cursor replays against the saved
         # native samples; do not generate a separate wait-class algorithm.
-        if {[catch {set io [_query $id $handle $database sqlio $metadata $options]}]} {
-            lappend limitations {Desktop SQL I/O query could not be replayed for this window.}
+        if {[catch {set io [_query $id $handle $database sqlio $metadata $options]} message]} {
+            puts stderr "ASH SQL I/O: $message"
         }
         set result [dict create database $database begin $begin end $end bucket_secs [dict get $contexts $id bucket] \
             chart $selected_chart sql [_shares $sql $sql_total sql] sessions [_shares $sessions $delta session] \
             events [_shares $events $event_total event] sql_io $io \
-            sql_text {} sql_stats {} sql_statistics {} event_sqls {} sql_overtime {} limitations $limitations]
+            sql_text {} sql_stats {} sql_statistics {} event_sqls {} sql_overtime {}]
         if {[dict exists $options sql_id]} {
             # Use the already reconstructed, selected Job-window SQLite handle
             # for all three original Desktop queries. Previously each SQL click

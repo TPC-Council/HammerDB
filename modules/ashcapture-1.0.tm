@@ -772,7 +772,6 @@ proc ::ashcapture::native_plans {config handle candidates} {
                 if {[string trim $plan] eq ""} {error "The native EXPLAIN returned no plan"}
                 dict set record sql_plan $plan
                 dict set record plan_status estimated
-                dict set record plan_message "Estimated native EXPLAIN collected after the benchmark; not an observed execution plan."
             } on error {message options} {
                 dict set record plan_message [string range $message 0 511]
             }

@@ -66,7 +66,6 @@
 .hdb-ash-session-sql h4{font:600 .83rem/1.4 ui-monospace,SFMono-Regular,Consolas,monospace;overflow-wrap:anywhere}
 .hdb-ash-session-sql-actions{display:flex;flex-wrap:wrap;gap:.45rem;margin:.6rem 0}
 .hdb-ash-session-sql-actions button{border:1px solid var(--ash-line);border-radius:4px;background:var(--ash-selected);color:inherit;padding:.32rem .58rem;cursor:pointer;font:inherit;font-size:.78rem}
-.hdb-ash-limitations{color:var(--ash-muted);font-size:.78rem;line-height:1.5;margin:.7rem 0;padding-left:1.2rem}
 .hdb-ash-unavailable .hdb-ash-chart,.hdb-ash-unavailable .hdb-ash-legend,.hdb-ash-unavailable .hdb-ash-window,.hdb-ash-unavailable .hdb-ash-range{display:none}
 /* Preserve the Desktop-style left summary / right drill-down layout at
    laptop and tablet widths. Only stack for genuinely narrow/mobile screens. */

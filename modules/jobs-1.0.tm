@@ -26,12 +26,12 @@ namespace eval jobs {
     set db [namespace which hdbjobs]
     if {![$db onecolumn {SELECT 1 FROM sqlite_master WHERE type='table' AND name='JOBASHINFO'}]} {
       return [dict create available false jobid $jobid state not_collected \
-        message "ASH was not collected for this Job." limitations {}]
+        message "ASH was not collected."]
     }
     set metadata [::ashstore::metadata $db $jobid]
     if {$metadata eq ""} {
       return [dict create available false jobid $jobid state not_collected \
-        message "ASH was not collected for this Job." limitations {}]
+        message "ASH was not collected."]
     }
     foreach key {begin end pointer_begin pointer_end} {
       if {[dict exists $options $key]} {
@@ -55,7 +55,7 @@ namespace eval jobs {
       return [dict create available true jobid $jobid state $state \
         sample_count 0 message $message \
         error [dict get $metadata error] chart {} sql {} sessions {} events {} \
-        sql_text "" sql_stats {} event_sqls {} sql_overtime {} limitations {}]
+        sql_text "" sql_stats {} event_sqls {} sql_overtime {}]
     }
     set detail_only [expr {[dict exists $options detail_only] && [dict get $options detail_only]}]
     if {$detail_only} {
@@ -173,9 +173,6 @@ namespace eval jobs {
     }
     package require ashreplay
     set report [::ashreplay::report [dict get $metadata database] $samples $stats $metadata $options]
-    if {$legacy || [::ashstore::getfirst $metadata {sample_deduplication}] eq "legacy_rank"} {
-      dict lappend report limitations {Repeated MySQL-family samples counted once per session and timestamp. Nested wait and SQL attribution is approximate because this recording lacks nesting IDs.}
-    }
     dict set report available true
     dict set report jobid $jobid
     dict set report state [dict get $metadata state]
@@ -197,7 +194,7 @@ namespace eval jobs {
       }]
       dict set report sql_plan [::ashstore::getfirst $plan {sql_plan}]
       dict set report plan_status [::ashstore::getfirst $plan {plan_status} unavailable]
-      dict set report plan_message [::ashstore::getfirst $plan {plan_message} {No EXPLAIN plan was captured for this SQL ID. Plans are collected for the most active statements after the benchmark.}]
+      dict set report plan_message [::ashstore::getfirst $plan {plan_message} {No EXPLAIN plan}]
       set latest_sql [hdbjobs onecolumn {
         SELECT payload FROM JOBASH
         WHERE jobid=$jobid AND source='samples' AND sql_id=$sql_id
@@ -216,7 +213,7 @@ namespace eval jobs {
       # The browser keeps the full summary while loading a selected item.
       # Never resend chart points, SQL/session/event lists or Desktop query
       # definitions on every click.
-      foreach key {chart sql sessions events original_sql limitations} {
+      foreach key {chart sql sessions events original_sql} {
         dict unset report $key
       }
     }
@@ -235,10 +232,6 @@ namespace eval jobs {
           }
           lappend items [jobs_json_object $fields]
         }
-        set encoded [jobs_json_array $items]
-      } elseif {$key eq "limitations"} {
-        set items {}
-        foreach limitation $value {lappend items [jobs_json_quote $limitation]}
         set encoded [jobs_json_array $items]
       } elseif {$key eq "original_sql"} {
         set fields {}
@@ -2988,7 +2981,6 @@ proc wapp-page-jobs {} {
 <div class="hdb-ash-inspector-body" aria-live="polite"></div>
 </section>
 </div>
-<ul class="hdb-ash-limitations"></ul>
 </section><script defer src="%url($B/job-ash.js)"></script>}
         common-footer
         return
