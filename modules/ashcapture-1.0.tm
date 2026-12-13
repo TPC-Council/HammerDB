@@ -325,6 +325,8 @@ proc ::ashcapture::bootstrap {path jobid config key} {
     set ::ashcapture::poll_times {}
     set ::ashcapture::sample_offsets {}
     set ::ashcapture::pending_chart {}
+    set ::ashcapture::raw_wait_counts {}
+    set ::ashcapture::retained_wait_counts {}
     set ::ashcapture::offset_changed 0
     set ::ashcapture::end_predicate {}
     set stage {Jobs storage initialization}
@@ -401,9 +403,8 @@ proc ::ashcapture::bootstrap {path jobid config key} {
             set ::ashcapture::comparison $comparison
             set names {}
             dict for {field values} $comparison {dict set names $field [dict get $values collation]}
-            # Keep the native rows unchanged. Jobs applies the same legacy ranking
-            # and chart correction as for historical MySQL-family recordings.
-            ashstore::update_metadata ::ashcapture::store $jobid [dict create comparison_collations $names single_session_samples 0]
+            package require ashreplay
+            ashstore::update_metadata ::ashcapture::store $jobid [dict create comparison_collations $names single_session_samples 1 sample_deduplication legacy_rank]
         } else {
             thread::send $native_worker [list apply {{handle} {
                 set valid 0
@@ -420,7 +421,9 @@ proc ::ashcapture::bootstrap {path jobid config key} {
         }
         set stage {native metadata and transfer queries}
         setup_queries
-        set ::public(cursor,capture_samples) fast
+        # MySQL-family samples are fetched after the chart in after_poll,
+        # so its committed native snapshots cannot be newer than the raw rows.
+        if {$provider eq "pg"} {set ::public(cursor,capture_samples) fast}
         set ::public(cursor,capture_stats) slow
         set ::public(cursor,ash) fast
         # Initial server clock/watermark is obtained before VUs are released.
@@ -512,6 +515,77 @@ proc ::ashcapture::update_predicates {} {
         set ::public(ash,where) "CEILING(UNIX_TIMESTAMP(ash_time)) > $::public(ash,sample_id)"
     }
 }
+# Use the same ordering as ashstore::legacy_ranked and the offline cleanup.
+# The native event inserts a complete snapshot atomically. Preserve the entire
+# winning native row (including its original SQL text, digest and collation).
+proc ::ashcapture::deduplicate_samples {records} {
+    set winners {}
+    set ranks {}
+    set keys {}
+    set ordinal 0
+    foreach row $records {
+        set session [ashstore::getfirst $row {pid processlist_id thread_id}]
+        set epoch [expr {double([dict get $row _epoch])}]
+        set key [list $epoch $session [expr {$session eq "" ? $ordinal : -1}]]
+        set event [ashstore::getfirst $row {wait_event}]
+        switch -- $event {
+            idle/waiting {set priority 3}
+            CPU {set priority 2}
+            wait/io/table/sql/handler {set priority 1}
+            default {set priority 0}
+        }
+        set id [dict get $row ash_id]
+        if {![dict exists $ranks $key]} {
+            set replace 1
+        } else {
+            lassign [dict get $ranks $key] old_priority old_id
+            set replace [expr {$priority < $old_priority || ($priority == $old_priority && $id >= $old_id)}]
+        }
+        if {$replace} {
+            dict set ranks $key [list $priority $id]
+            dict set winners $key $ordinal
+        }
+        lappend keys $key
+        incr ordinal
+    }
+    set retained {}
+    set ordinal 0
+    foreach row $records key $keys {
+        if {[dict get $winners $key] == $ordinal} {lappend retained $row}
+        incr ordinal
+    }
+    return $retained
+}
+
+# Native chart weights and time grid are unchanged; scale each wait class by
+# its surviving fraction, exactly as ashstore::legacy_summary does.
+proc ::ashcapture::count_wait_classes {records counts} {
+    foreach row $records {
+        set group [::ashreplay::event_group mysql [ashstore::getfirst $row {wait_event_type}]]
+        set key [list [expr {wide(ceil([dict get $row _epoch]))}] $group]
+        dict incr counts $key
+    }
+    return $counts
+}
+
+proc ::ashcapture::correct_chart {chart raw retained} {
+    set result {}
+    foreach point $chart {
+        set key [list [expr {wide([dict get $point sample_id])}] [dict get $point wait_event_type]]
+        if {[dict exists $raw $key]} {
+            set n [dict get $raw $key]
+            set kept [ashstore::getfirst $retained [list $key] 0]
+            if {!$kept} continue
+            if {$kept != $n} {
+                set field [expr {[dict exists $point AAS] ? "AAS" : "aas"}]
+                dict set point $field [expr {round(1000.0*[dict get $point $field]*$kept/$n)/1000.0}]
+            }
+        }
+        lappend result $point
+    }
+    return $result
+}
+
 proc ::ashcapture::receive {cursor} {
     variable failed
     variable ns
@@ -578,6 +652,11 @@ proc ::ashcapture::receive {cursor} {
                 # The native chart can arrive before the raw cursor in this
                 # same original poll; annotate only after both have completed.
                 set ::ashcapture::pending_chart $rows
+            } elseif {$source eq "samples" && $provider ne "pg"} {
+                set retained [deduplicate_samples $rows]
+                set ::ashcapture::raw_wait_counts [count_wait_classes $rows $::ashcapture::raw_wait_counts]
+                set ::ashcapture::retained_wait_counts [count_wait_classes $retained $::ashcapture::retained_wait_counts]
+                ashstore::append ::ashcapture::store $::ashcapture::jobid samples $retained
             } elseif {$source eq "sqlstats" && $provider ne "pg"} {
                 ashstore::append_snapshot ::ashcapture::store $::ashcapture::jobid $source $rows [dict create stats_poll_epoch $::ashcapture::poll_epoch]
             } else {
@@ -606,6 +685,9 @@ proc ::ashcapture::after_poll {} {
     variable statekey
     if {$provider eq "pg" || $failed ne ""} {return}
     try {
+        variable ns
+        ${ns}::mon_execute capture_samples
+        if {$failed ne ""} {return}
         set rows {}
         foreach row $pending_chart {
             set key [list [expr {wide([dict get $row sample_id])}] [dict get $row first_day] [expr {double([dict get $row secs])}]]
@@ -618,6 +700,7 @@ proc ::ashcapture::after_poll {} {
             }
             lappend rows $row
         }
+        set rows [correct_chart $rows $::ashcapture::raw_wait_counts $::ashcapture::retained_wait_counts]
         ashstore::append ::ashcapture::store $::ashcapture::jobid chart $rows
         set pending_chart {}
         # The unchanged native chart query covers the latest fifteen seconds.
@@ -625,6 +708,13 @@ proc ::ashcapture::after_poll {} {
         set oldest [expr {$::ashcapture::poll_epoch-120}]
         dict for {key value} $sample_offsets {
             if {[lindex $key 0]<$oldest} {dict unset sample_offsets $key}
+        }
+        foreach name {raw_wait_counts retained_wait_counts} {
+            set counts [set ::ashcapture::$name]
+            dict for {key value} $counts {
+                if {[lindex $key 0]<$oldest} {dict unset counts $key}
+            }
+            set ::ashcapture::$name $counts
         }
     } on error {message options} {
         set failed "ASH chart timestamp transfer failed across a server timezone offset change"
@@ -652,7 +742,11 @@ proc ::ashcapture::shutdown {state} {
                 set ::ashcapture::end_predicate "AND $timeexpr <= $::ashcapture::run_end"
                 ashstore::update_metadata ::ashcapture::store $::ashcapture::jobid [dict create run_end $::ashcapture::run_end]
             }
-            foreach cursor {capture_samples capture_stats ash} {${ns}::mon_execute $cursor}
+            if {$provider eq "pg"} {
+                foreach cursor {capture_samples capture_stats ash} {${ns}::mon_execute $cursor}
+            } else {
+                foreach cursor {capture_stats ash} {${ns}::mon_execute $cursor}
+            }
             after_poll
             if {$failed eq "" && $state eq "complete"} {
                 # Do not declare ASH success for a completed benchmark when the
