@@ -551,7 +551,7 @@
         block.append(title);
         addMetric(block,'Samples in session',field(row,'total'));
         const actions=attr('div',{'class':'hdb-ash-session-sql-actions'});
-        for(const [tab,name] of [['sql-text','Open SQL text'],['sql-stats','Open SQL stats'],['sql-plan','Open EXPLAIN plan']]) {
+        for(const [tab,name] of [['sql-text','Open SQL text'],['sql-stats','Open SQL stats']]) {
           const button=attr('button',{'type':'button'},name);
           button.addEventListener('click',()=>selectRow('sql',{queryid:id},tab));
           actions.append(button);
@@ -630,17 +630,6 @@
         addMetric(inspector,'SQL ID',selection.sql_id===undefined?'Select a SQL statement':selection.sql_id===''?'NULL':selection.sql_id);
         if(r.sql_text)addCode(inspector,r.sql_text);
         else addText(inspector,selection.sql_id!==undefined?'No SQL text':'Select a SQL statement','hdb-ash-empty');
-      } else if(view==='sql-plan') {
-        if(focus!=='sql'||selection.sql_id===undefined) {
-          addText(inspector,'Select a SQL statement','hdb-ash-empty');
-        } else {
-          addMetric(inspector,'SQL ID',selection.sql_id||'NULL');
-          if(r.sql_plan) {
-            addCode(inspector,r.sql_plan);
-          } else {
-            addText(inspector,r.plan_message||'No EXPLAIN plan','hdb-ash-empty');
-          }
-        }
       } else if(view==='sql-io') {
         const rows=(r.sql_io && r.sql_io.length) ? r.sql_io :
           (r.events||[]).filter(row=>key(category(row))==='io');
@@ -661,7 +650,7 @@
     }
     const formatStatus = report => String(report.state||'saved')+' · '+label(report.sample_count)+' captured samples'+
       (report.error?' · '+report.error:'')+(report.message?' · '+report.message:'');
-    const detailFields = ['sql_text','sql_plan','plan_status','plan_message','sql_io','sql_stats','sql_statistics','sql_overtime',
+    const detailFields = ['sql_text','sql_io','sql_stats','sql_statistics','sql_overtime',
       'event_sqls','session_details','session_sql','session_sql_stats','session_sql_count'];
     const hasDetail = () => ['sql_id','event_id','session_id'].some(key=>Object.prototype.hasOwnProperty.call(selection,key));
     async function load(forceSummary=false) {
@@ -721,7 +710,7 @@
       // selected SQL/event/session subset's own denominators.
       for(const field of detailFields)
         current[field] = Object.prototype.hasOwnProperty.call(report,field) ? report[field] :
-          ['sql_text','sql_plan','plan_status','plan_message'].includes(field) ? '' : field === 'session_sql_count' ? 0 : [];
+          field === 'sql_text' ? '' : field === 'session_sql_count' ? 0 : [];
       status.textContent = formatStatus(current);
       for(const kind of ['sql','events','sessions'])paintPane(kind,current[kind]);
       inspect();

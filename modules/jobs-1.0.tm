@@ -187,14 +187,6 @@ namespace eval jobs {
     # this Job instead of reloading the entire SQL-ID history into SQLite.
     if {[dict exists $options sql_id]} {
       set sql_id [dict get $options sql_id]
-      set plan [hdbjobs onecolumn {
-        SELECT payload FROM JOBASH
-        WHERE jobid=$jobid AND source='plans' AND sql_id=$sql_id
-        ORDER BY sample_time DESC LIMIT 1
-      }]
-      dict set report sql_plan [::ashstore::getfirst $plan {sql_plan}]
-      dict set report plan_status [::ashstore::getfirst $plan {plan_status} unavailable]
-      dict set report plan_message [::ashstore::getfirst $plan {plan_message} {No EXPLAIN plan}]
       set latest_sql [hdbjobs onecolumn {
         SELECT payload FROM JOBASH
         WHERE jobid=$jobid AND source='samples' AND sql_id=$sql_id
@@ -2973,7 +2965,6 @@ proc wapp-page-jobs {} {
 <h3 class="hdb-ash-inspector-title">Details</h3>
 <nav class="hdb-ash-tabs" aria-label="ASH detail views">
 <button type="button" data-ash-tab="sql-text">SQL text</button>
-<button type="button" data-ash-tab="sql-plan">EXPLAIN plan</button>
 <button type="button" data-ash-tab="sql-io">SQL I/O</button>
 <button type="button" data-ash-tab="sql-stats">SQL stats</button>
 <button type="button" data-ash-tab="cpu">CPU</button>
