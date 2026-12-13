@@ -200,6 +200,9 @@ proc ::ashcapture::configuration {} {
         dict set result user [dict get $connection ${prefix}superuser]
         dict set result password [dict get $connection ${prefix}superuserpass]
         dict set result db [dict get $connection ${prefix}defaultdbase]
+        dict set result plan_db [dict get $connection ${prefix}dbase]
+        dict set result plan_user [dict get $connection ${prefix}user]
+        dict set result plan_password [dict get $connection ${prefix}pass]
         dict set result sslmode [dict get $connection pg_sslmode]
     } else {
         set prefix [expr {$group eq "tpcc" ? "${provider}_" : "${provider}_tpch_"}]
@@ -319,6 +322,7 @@ proc ::ashcapture::bootstrap {path jobid config key} {
     set ::ashcapture::jobid $jobid
     set ::ashcapture::database [dict get $config provider]
     set ::ashcapture::provider [dict get $config provider]
+    set ::ashcapture::plan_config $config
     set ::ashcapture::last_id 0
     set ::ashcapture::last_epoch 0
     set ::ashcapture::batch {}
@@ -724,6 +728,121 @@ proc ::ashcapture::after_poll {} {
     }
 }
 
+# Historical plans are estimated, not plans observed executing. Collect only
+# after the measured workload and final native ASH/statistics transfer.
+# Never run ANALYZE or an arbitrary multi-statement string.
+proc ::ashcapture::explain_statement {provider text} {
+    set text [string trim $text]
+    if {[string index $text end] eq ";"} {
+        set text [string trimright [string range $text 0 end-1]]
+    }
+    if {[string first ";" $text] >= 0 || [string first "\x00" $text] >= 0 ||
+        ![regexp -nocase {^(select|insert|update|delete|replace|with|values)\s} $text]} {
+        error "Not a single explainable SQL statement (CALL and utility statements are not supported)"
+    }
+    if {$provider eq "pg"} {
+        if {[regexp {\$[1-9][0-9]*} $text]} {
+            return "EXPLAIN (FORMAT JSON, GENERIC_PLAN TRUE) $text"
+        }
+        return "EXPLAIN (FORMAT JSON) $text"
+    }
+    return "EXPLAIN FORMAT=JSON $text"
+}
+
+# Runs inside the native connection thread. PG's monitor usually connects
+# to postgres; open the actual workload database with the workload identity.
+proc ::ashcapture::native_plans {config handle candidates} {
+    set provider [dict get $config provider]
+    set results {}
+    set pg_handle ""
+    set connection_error ""
+    try {
+        if {$provider eq "pg"} {
+            if {[catch {
+                set info [pg_conninfo [dict get $config host] [dict get $config port] \
+                    [dict get $config sslmode] [dict get $config plan_user] \
+                    [dict get $config plan_password] [dict get $config plan_db]]
+                set pg_handle [pg_connect -conninfo "$info connect_timeout=3"]
+                foreach statement {{SET statement_timeout TO '1000ms'} {SET lock_timeout TO '1000ms'} {SET default_transaction_read_only TO on}} {
+                    set result [pg_exec $pg_handle $statement]
+                    try {
+                        if {[pg_result $result -status] ne "PGRES_COMMAND_OK"} {error "Could not configure bounded read-only EXPLAIN connection"}
+                    } finally {pg_result $result -clear}
+                }
+            }]} {set connection_error "Could not connect to the PostgreSQL workload database for EXPLAIN"}
+            set database [dict get $config plan_db]
+        } else {
+            set driver [expr {$provider eq "maria" ? "maria" : "mysql"}]
+            set database [dict get $config db]
+            catch {[format %s::exec $driver] $handle {SET SESSION lock_wait_timeout=1}}
+            if {$provider eq "maria"} {
+                catch {[format %s::exec $driver] $handle {SET SESSION max_statement_time=1}}
+            } else {
+                catch {[format %s::exec $driver] $handle {SET SESSION max_execution_time=1000}}
+            }
+        }
+        foreach candidate $candidates {
+            set record [dict create query_id [dict get $candidate query_id] \
+                _epoch [dict get $candidate _epoch] plan_status unavailable \
+                sql_plan "" plan_message ""]
+            try {
+                if {$connection_error ne ""} {error $connection_error}
+                set sample_db [dict get $candidate database]
+                if {$sample_db ne "" && $sample_db ne $database} {
+                    error "Sample belongs to a different database"
+                }
+                set statement [explain_statement $provider [dict get $candidate sql_text]]
+                if {$provider eq "pg"} {
+                    set result [pg_exec $pg_handle $statement]
+                    try {
+                        if {[pg_result $result -status] ne "PGRES_TUPLES_OK"} {
+                            error "PostgreSQL could not EXPLAIN the captured SQL (parameters, procedure context, schema or permissions)"
+                        }
+                        set plan [lindex [pg_result $result -getTuple 0] 0]
+                    } finally {pg_result $result -clear}
+                } else {
+                    set plan [join [[format %s::sel $driver] $handle $statement -flatlist] "\n"]
+                }
+                if {[string trim $plan] eq ""} {error "The native EXPLAIN returned no plan"}
+                dict set record sql_plan $plan
+                dict set record plan_status estimated
+                dict set record plan_message "Estimated native EXPLAIN collected after the benchmark; not an observed execution plan."
+            } on error {message options} {
+                dict set record plan_message [string range $message 0 511]
+            }
+            lappend results $record
+        }
+    } finally {
+        if {$pg_handle ne ""} {catch {pg_disconnect $pg_handle}}
+    }
+    return $results
+}
+
+proc ::ashcapture::capture_plans {} {
+    variable native_worker
+    variable plan_config
+    variable jobid
+    variable run_end
+    set db ::ashcapture::store
+    set candidates {}
+    # Bound the post-run work. No plan requests on the measured workload.
+    set ids [$db eval {SELECT sql_id FROM JOBASH
+        WHERE jobid=$jobid AND source='samples' AND coalesce(sql_id,'')<>''
+        GROUP BY sql_id ORDER BY count(*) DESC, sql_id LIMIT 12}]
+    foreach sql_id $ids {
+        set payload [$db onecolumn {SELECT payload FROM JOBASH
+            WHERE jobid=$jobid AND source='samples' AND sql_id=$sql_id
+            ORDER BY sample_time DESC, row_order DESC LIMIT 1}]
+        if {$payload eq ""} continue
+        set text [ashstore::getfirst $payload {query sql_text}]
+        set database [ashstore::getfirst $payload {datname db}]
+        lappend candidates [dict create query_id $sql_id _epoch $run_end sql_text $text database $database]
+    }
+    if {![llength $candidates]} {return}
+    set records [thread::send $native_worker [list ::ashcapture::native_plans $plan_config $::public(handle) $candidates]]
+    ashstore::append $db $jobid plans $records
+}
+
 proc ::ashcapture::shutdown {state} {
     variable ns
     variable failed
@@ -759,6 +878,11 @@ proc ::ashcapture::shutdown {state} {
                 if {$sample_count == 0} {
                     set failed "ASH $provider collected zero samples during a completed benchmark. Check the native event scheduler and hammerdb_ash.active_session_history on the database."
                     puts stderr $failed
+                } else {
+                    # Optional plan failures must not invalidate ASH or the benchmark.
+                    if {[catch {capture_plans} plan_error]} {
+                        puts stderr "ASH EXPLAIN capture unavailable: $plan_error"
+                    }
                 }
             }
         }
