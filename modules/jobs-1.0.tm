@@ -26,12 +26,12 @@ namespace eval jobs {
     set db [namespace which hdbjobs]
     if {![$db onecolumn {SELECT 1 FROM sqlite_master WHERE type='table' AND name='JOBASHINFO'}]} {
       return [dict create available false jobid $jobid state not_collected \
-        message "ASH was not collected for this Job." limitations {}]
+        message "ASH was not collected."]
     }
     set metadata [::ashstore::metadata $db $jobid]
     if {$metadata eq ""} {
       return [dict create available false jobid $jobid state not_collected \
-        message "ASH was not collected for this Job." limitations {}]
+        message "ASH was not collected."]
     }
     foreach key {begin end pointer_begin pointer_end} {
       if {[dict exists $options $key]} {
@@ -55,7 +55,7 @@ namespace eval jobs {
       return [dict create available true jobid $jobid state $state \
         sample_count 0 message $message \
         error [dict get $metadata error] chart {} sql {} sessions {} events {} \
-        sql_text "" sql_stats {} event_sqls {} sql_overtime {} limitations {}]
+        sql_text "" sql_stats {} event_sqls {} sql_overtime {}]
     }
     set detail_only [expr {[dict exists $options detail_only] && [dict get $options detail_only]}]
     if {$detail_only} {
@@ -66,6 +66,14 @@ namespace eval jobs {
       set chart_rows {}
     } else {
       set chart_rows [::ashstore::rows $db $jobid chart]
+    }
+    set legacy 0
+    if {[dict get $metadata database] in {mysql maria vsql} &&
+        ![::ashstore::getfirst $metadata {single_session_samples} 0]} {
+      package require ashreplay
+      lassign [::ashstore::legacy_summary $db $jobid $first $last $chart_rows] unique_count chart_rows
+      set legacy [expr {$unique_count < $sample_count}]
+      set sample_count $unique_count
     }
     dict set metadata chart_rows $chart_rows
     if {[dict exists $options pointer_begin] || [dict exists $options pointer_end]} {
@@ -97,10 +105,31 @@ namespace eval jobs {
     if {$begin > $end} {error "ASH time selection is outside this benchmark Job's ASH capture"}
     dict set options begin $begin
     dict set options end $end
-    set count [hdbjobs onecolumn {SELECT count(*) FROM JOBASH WHERE jobid=$jobid
-        AND source='samples' AND sample_time >= $begin AND sample_time <= $end}]
+    if {$legacy} {
+      if {$begin <= $first && $end >= $last} {
+        set count $sample_count
+      } else {
+        set count [hdbjobs onecolumn "[::ashstore::legacy_ranked] SELECT count(*) FROM ranked WHERE rn=1"]
+      }
+    } else {
+      set count [hdbjobs onecolumn {SELECT count(*) FROM JOBASH WHERE jobid=$jobid
+          AND source='samples' AND sample_time >= $begin AND sample_time <= $end}]
+    }
     if {$count > 250000} {error "ASH selection exceeds 250000 samples; choose a narrower window. All samples remain stored."}
-    if {$detail_only} {
+    # Old archives have no indexed text-derived SQL ID. Derive it from
+    # retained samples read-only; new captures use the indexed ID.
+    set historical_text_detail [expr {$detail_only &&
+      [dict get $metadata database] in {mysql maria vsql} &&
+      [dict exists $options sql_id] &&
+      [string match "text:*" [dict get $options sql_id]] &&
+      [::ashstore::getfirst $metadata {sql_identity}] ne "text_fallback_v1"}]
+    if {$legacy} {
+      set sample_options $options
+      if {$historical_text_detail} {dict unset sample_options sql_id}
+      set samples [::ashstore::legacy_samples $db $jobid $begin $end $sample_options]
+    } elseif {$historical_text_detail} {
+      set samples [::ashstore::rows $db $jobid samples $begin $end]
+    } elseif {$detail_only} {
       foreach {kind key} {sql_id sql_id event_id event_name session_id session_id} {
         if {[dict exists $options $kind]} {
           set samples [::ashstore::rows_matching $db $jobid $begin $end $key [dict get $options $kind]]
@@ -109,6 +138,15 @@ namespace eval jobs {
       }
     } else {
       set samples [::ashstore::rows $db $jobid samples $begin $end]
+    }
+    if {$historical_text_detail} {
+      set matching {}
+      foreach sample $samples {
+        if {[::ashstore::mysql_sql_identity $sample] eq [dict get $options sql_id]} {
+          lappend matching $sample
+        }
+      }
+      set samples $matching
     }
     # Read only the most recent complete native statistics snapshot at/before
     # the selected end, rather than concatenating every 60-second snapshot.
@@ -155,7 +193,11 @@ namespace eval jobs {
         ORDER BY sample_time DESC LIMIT 1
       }]
       if {$latest_sql ne ""} {
-        set text [::ashstore::getfirst $latest_sql {query sql_text} ""]
+        if {[dict get $metadata database] eq "pg"} {
+          set text [::ashstore::getfirst $latest_sql {query sql_text} ""]
+        } else {
+          set text [::ashstore::mysql_sql_text $latest_sql]
+        }
         if {$text ne ""} {dict set report sql_text $text}
       }
     }
@@ -163,7 +205,7 @@ namespace eval jobs {
       # The browser keeps the full summary while loading a selected item.
       # Never resend chart points, SQL/session/event lists or Desktop query
       # definitions on every click.
-      foreach key {chart sql sessions events original_sql limitations} {
+      foreach key {chart sql sessions events original_sql} {
         dict unset report $key
       }
     }
@@ -182,10 +224,6 @@ namespace eval jobs {
           }
           lappend items [jobs_json_object $fields]
         }
-        set encoded [jobs_json_array $items]
-      } elseif {$key eq "limitations"} {
-        set items {}
-        foreach limitation $value {lappend items [jobs_json_quote $limitation]}
         set encoded [jobs_json_array $items]
       } elseif {$key eq "original_sql"} {
         set fields {}
@@ -2934,7 +2972,6 @@ proc wapp-page-jobs {} {
 <div class="hdb-ash-inspector-body" aria-live="polite"></div>
 </section>
 </div>
-<ul class="hdb-ash-limitations"></ul>
 </section><script defer src="%url($B/job-ash.js)"></script>}
         common-footer
         return

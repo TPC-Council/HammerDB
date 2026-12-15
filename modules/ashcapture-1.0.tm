@@ -9,6 +9,8 @@ namespace eval ::ashcapture {
     variable own_event 0
     variable changed_scheduler 0
     variable failed ""
+    variable busy 0
+    variable stop_pending 0
 }
 
 proc ::ashcapture::mysql_database_sql {} {
@@ -115,7 +117,7 @@ proc ::ashcapture::mysql_setup_impl {handle driver {strict 0} {reuse 0}} {
             regsub -all {\s+} [string trimright [string trim $definition] {;}] { } definition
             regsub -all {\s+} [string trimright [string trim $original] {;}] { } original
             if {![string equal $definition $original]} {
-                error "Existing ash_sampler differs from the desktop implementation; refusing replacement"
+                error "Existing ash_sampler differs from the supported desktop implementation; stop all ASH captures and explicitly drop hammerdb_ash.ash_sampler before restarting capture"
             }
         }
     } else {
@@ -289,12 +291,27 @@ proc ::ashcapture::stop {{state complete}} {
     # until BOTH ASH infrastructure threads have been released.
     set failure ""
     if {[thread::exists $worker]} {
-        if {[catch {thread::send $worker [list ::ashcapture::shutdown $state]} message]} {
-            set failure "ASH final capture or cleanup failed"
+        # Never block on a synchronous send while waiting for capture or flush.
+        set deadline [expr {[clock milliseconds]+60000}]
+        tsv::set ashcapture stop,$key pending
+        if {[catch {
+            thread::send -async $worker [list ::ashcapture::shutdown_when_idle $state $key]
+            for {set i 0} {[tsv::get ashcapture stop,$key] eq "pending"} {incr i} {
+                if {$i >= 6000 || [clock milliseconds] >= $deadline} {
+                    error "ASH shutdown timed out after 60 seconds"
+                }
+                if {![thread::exists $worker]} {error "ASH coordinator stopped unexpectedly"}
+                after 10
+            }
+            lassign [tsv::get ashcapture stop,$key] code message
+            if {$code} {error $message}
+        } message]} {
+            set failure "ASH final capture or cleanup failed: $message"
         }
+        tsv::unset ashcapture stop,$key
         catch {thread::release $worker}
     } else {set failure "ASH coordinator stopped unexpectedly"}
-    if {[tsv::exists ashcapture error,$key]} {set failure [tsv::get ashcapture error,$key]}
+    if {$failure eq "" && [tsv::exists ashcapture error,$key]} {set failure [tsv::get ashcapture error,$key]}
     if {[tsv::exists ashcapture worker,$key]} {
         set native [tsv::get ashcapture worker,$key]
         if {[thread::exists $native]} {catch {thread::release $native}}
@@ -314,6 +331,8 @@ proc ::ashcapture::bootstrap {path jobid config key} {
     variable native_worker
     variable statekey
     variable failed
+    variable busy
+    set busy 1
     set statekey $key
     set failed ""
     set ::ashcapture::jobid $jobid
@@ -325,6 +344,8 @@ proc ::ashcapture::bootstrap {path jobid config key} {
     set ::ashcapture::poll_times {}
     set ::ashcapture::sample_offsets {}
     set ::ashcapture::pending_chart {}
+    set ::ashcapture::raw_wait_counts {}
+    set ::ashcapture::retained_wait_counts {}
     set ::ashcapture::offset_changed 0
     set ::ashcapture::end_predicate {}
     set stage {Jobs storage initialization}
@@ -344,6 +365,9 @@ proc ::ashcapture::bootstrap {path jobid config key} {
         set ::ashcapture::ns $ns
         uplevel #0 [list source [file join $root src $file]]
         namespace eval :: [list namespace import ::${ns}::*]
+        # Wrap only this coordinator's periodic monitor entry point.
+        rename ::mon_loop {}
+        proc ::mon_loop {} {::ashcapture::poll}
         # Public callbacks are renderer-neutral here; desktop imports remain untouched.
         foreach name {callback_connect callback_err callback_fetch callback_mesg putsm} {
             rename ::$name {}
@@ -388,20 +412,8 @@ proc ::ashcapture::bootstrap {path jobid config key} {
             set ::ashcapture::own_event $own_event
             set ::ashcapture::changed_scheduler $changed_scheduler
             if {$provider eq "maria"} {set_mariacursors} else {set_mysqlcursors}
-            set comparison [thread::send $native_worker [list apply {{handle driver} {
-                set names [${driver}::sel $handle {SELECT COLLATION(CONCAT((SELECT digest FROM hammerdb_ash.active_session_history LIMIT 1),(SELECT DIGEST FROM performance_schema.events_statements_summary_by_digest LIMIT 1))), CHARSET(CONCAT((SELECT digest FROM hammerdb_ash.active_session_history LIMIT 1),(SELECT DIGEST FROM performance_schema.events_statements_summary_by_digest LIMIT 1))), COLLATION(CONCAT((SELECT digest_text FROM hammerdb_ash.active_session_history LIMIT 1),(SELECT DIGEST_TEXT FROM performance_schema.events_statements_summary_by_digest LIMIT 1))), CHARSET(CONCAT((SELECT digest_text FROM hammerdb_ash.active_session_history LIMIT 1),(SELECT DIGEST_TEXT FROM performance_schema.events_statements_summary_by_digest LIMIT 1)))} -flatlist]
-                set result {}
-                foreach field {digest digest_text} {collation charset} $names {
-                    if {![regexp {^[A-Za-z0-9_]+$} $collation]} {error "Native ASH comparison collation unavailable"}
-                    if {![regexp {^[A-Za-z0-9_]+$} $charset]} {error "Native ASH comparison character set unavailable"}
-                    dict set result $field [dict create collation $collation charset $charset]
-                }
-                return $result
-            }} $::public(handle) $driver]]
-            set ::ashcapture::comparison $comparison
-            set names {}
-            dict for {field values} $comparison {dict set names $field [dict get $values collation]}
-            ashstore::update_metadata ::ashcapture::store $jobid [dict create comparison_collations $names]
+            package require ashreplay
+            ashstore::update_metadata ::ashcapture::store $jobid [dict create single_session_samples 1 sample_deduplication legacy_rank sql_identity text_fallback_v1]
         } else {
             thread::send $native_worker [list apply {{handle} {
                 set valid 0
@@ -418,7 +430,9 @@ proc ::ashcapture::bootstrap {path jobid config key} {
         }
         set stage {native metadata and transfer queries}
         setup_queries
-        set ::public(cursor,capture_samples) fast
+        # MySQL-family samples are fetched after the chart in after_poll,
+        # so its committed native snapshots cannot be newer than the raw rows.
+        if {$provider eq "pg"} {set ::public(cursor,capture_samples) fast}
         set ::public(cursor,capture_stats) slow
         set ::public(cursor,ash) fast
         # Initial server clock/watermark is obtained before VUs are released.
@@ -440,6 +454,8 @@ proc ::ashcapture::bootstrap {path jobid config key} {
         tsv::set ashcapture error,$key $failed
         catch {shutdown failed}
         tsv::set ashcapture ready,$key failed
+    } finally {
+        set busy 0
     }
 }
 proc ::ashcapture::setup_queries {} {
@@ -450,51 +466,13 @@ proc ::ashcapture::setup_queries {} {
         set ::public(sql,capture_samples) {SELECT ash.*, EXTRACT(EPOCH FROM ash.ash_time) AS _epoch, TO_CHAR(ash.ash_time,'J') AS _day, TO_CHAR(ash.ash_time,'SSSS') AS _seconds, (SELECT string_agg(key, ',') FROM json_each(row_to_json(ash)) WHERE value::text='null') AS _nulls_csv FROM pg_active_session_history ash WHERE EXTRACT(EPOCH FROM ash.ash_time) >= $::ashcapture::last_epoch $::ashcapture::end_predicate ORDER BY ash.ash_time}
         set ::public(sql,capture_stats) {SELECT stats.*, EXTRACT(EPOCH FROM clock_timestamp()) AS _epoch, (SELECT string_agg(key, ',') FROM json_each(row_to_json(stats)) WHERE value::text='null') AS _nulls_csv FROM pg_stat_statements_history stats}
     } else {
-        set ::public(sql,capture_clock) {SELECT UNIX_TIMESTAMP(NOW(6)) AS _epoch, @@session.time_zone AS timezone, @@system_time_zone AS system_timezone, TIMESTAMPDIFF(SECOND,UTC_TIMESTAMP(),NOW()) AS utc_offset_seconds, @@collation_connection AS collation_connection, @@collation_server AS collation_server}
+        set ::public(sql,capture_clock) {SELECT UNIX_TIMESTAMP(NOW(6)) AS _epoch, @@session.time_zone AS timezone, @@system_time_zone AS system_timezone, TIMESTAMPDIFF(SECOND,UTC_TIMESTAMP(),NOW()) AS utc_offset_seconds}
         set nulls {}
         foreach col $nullcols {lappend nulls "IF(ash.$col IS NULL,'$col',NULL)"}
         set nullsql "CONCAT_WS(',',[join $nulls ,])"
-        set weights {}
-        foreach col {sql_text wait_event command user host digest digest_text wait_event_type} {
-            lappend weights {*}[mysql_text_metadata ash $col]
-        }
-        lappend weights "HEX(WEIGHT_STRING(CONCAT(COALESCE(LEFT(ash.wait_event_type,0),''),'CPU'))) AS _weight_cpu"
-        # Transfer native predicate truth from the authoritative query catalog.
-        set patterns {}
-        foreach key [array names ::public sql,*] {
-            foreach {match pattern} [regexp -all -inline {wait_event_type\s+LIKE\s+'([^']+)'} $::public($key)] {
-                if {$pattern ni $patterns} {lappend patterns $pattern}
-            }
-        }
-        foreach pattern $patterns {
-            set hex [binary encode hex [encoding convertto utf-8 $pattern]]
-            lappend weights "(ash.wait_event_type LIKE '$pattern') AS _like_$hex"
-        }
-        foreach col {digest digest_text} {lappend weights {*}[mysql_comparison_metadata ash $col]}
-        set weightsql [join $weights ,]
-        set ::public(sql,capture_samples) "SELECT ash.*, UNIX_TIMESTAMP(ash.ash_time) AS _epoch, TO_DAYS(ash.ash_time) AS _day, TIME_TO_SEC(TIME(ash.ash_time)) AS _seconds, ((TO_DAYS(ash.ash_time)-719528)*86400+TIME_TO_SEC(TIME(ash.ash_time))-UNIX_TIMESTAMP(ash.ash_time)) AS _utc_offset_seconds, $nullsql AS _nulls_csv, $weightsql FROM hammerdb_ash.active_session_history ash WHERE ash.ash_id > \$::ashcapture::last_id AND UNIX_TIMESTAMP(ash.ash_time) >= \$::ashcapture::run_start \$::ashcapture::end_predicate ORDER BY ash.ash_id"
-        set statmeta {}
-        foreach col {DIGEST DIGEST_TEXT} {lappend statmeta {*}[mysql_text_metadata stats $col] {*}[mysql_comparison_metadata stats $col]}
-        set ::public(sql,capture_stats) "SELECT stats.*, UNIX_TIMESTAMP(NOW(6)) AS _epoch, [join $statmeta ,], CONCAT_WS(',',IF(stats.DIGEST IS NULL,'DIGEST',NULL),IF(stats.DIGEST_TEXT IS NULL,'DIGEST_TEXT',NULL),IF(stats.SCHEMA_NAME IS NULL,'SCHEMA_NAME',NULL)) AS _nulls_csv FROM performance_schema.events_statements_summary_by_digest stats"
+        set ::public(sql,capture_samples) "SELECT ash.*, UNIX_TIMESTAMP(ash.ash_time) AS _epoch, TO_DAYS(ash.ash_time) AS _day, TIME_TO_SEC(TIME(ash.ash_time)) AS _seconds, ((TO_DAYS(ash.ash_time)-719528)*86400+TIME_TO_SEC(TIME(ash.ash_time))-UNIX_TIMESTAMP(ash.ash_time)) AS _utc_offset_seconds, $nullsql AS _nulls_csv FROM hammerdb_ash.active_session_history ash WHERE ash.ash_id > \$::ashcapture::last_id AND UNIX_TIMESTAMP(ash.ash_time) >= \$::ashcapture::run_start \$::ashcapture::end_predicate ORDER BY ash.ash_id"
+        set ::public(sql,capture_stats) "SELECT stats.*, UNIX_TIMESTAMP(NOW(6)) AS _epoch, CONCAT_WS(',',IF(stats.DIGEST IS NULL,'digest',NULL),IF(stats.DIGEST_TEXT IS NULL,'digest_text',NULL),IF(stats.SCHEMA_NAME IS NULL,'schema_name',NULL)) AS _nulls_csv FROM performance_schema.events_statements_summary_by_digest stats"
     }
-}
-# String weights and padding behavior are evaluated by the source server under
-# the actual column collation. Raw strings are retained unchanged.
-proc ::ashcapture::mysql_text_metadata {table column} {
-    set col "$table.$column"
-    set name [string tolower $column]
-    set empty "COALESCE(LEFT($col,0),'')"
-    set pad "(CONCAT($empty,'x') = CONCAT($empty,'x '))"
-    return [list "HEX(WEIGHT_STRING(CASE WHEN $pad THEN RTRIM($col) ELSE $col END)) AS _weight_$name" "COLLATION($col) AS _collation_$name" "$pad AS _pad_$name"]
-}
-proc ::ashcapture::mysql_comparison_metadata {table column} {
-    variable comparison
-    set name [string tolower $column]
-    set meta [dict get $comparison $name]
-    set col "(CONVERT($table.$column USING [dict get $meta charset]) COLLATE [dict get $meta collation])"
-    set empty "COALESCE(LEFT($col,0),'')"
-    set pad "(CONCAT($empty,'x') = CONCAT($empty,'x '))"
-    return [list "HEX(WEIGHT_STRING(CASE WHEN $pad THEN RTRIM($col) ELSE $col END)) AS _compare_weight_$name" "$pad AS _compare_pad_$name"]
 }
 proc ::ashcapture::before_poll {} {
     variable ns
@@ -510,6 +488,94 @@ proc ::ashcapture::update_predicates {} {
         set ::public(ash,where) "CEILING(UNIX_TIMESTAMP(ash_time)) > $::public(ash,sample_id)"
     }
 }
+# Use the same ordering as ashstore::legacy_ranked and the offline cleanup.
+# The native event inserts a complete snapshot atomically. Preserve the entire
+# winning native row (including its original SQL text and digest).
+proc ::ashcapture::deduplicate_samples {records} {
+    set winners {}
+    set ranks {}
+    set keys {}
+    set sql_rows {}
+    set ordinal 0
+    foreach row $records {
+        set session [ashstore::getfirst $row {pid processlist_id thread_id}]
+        set epoch [expr {double([dict get $row _epoch])}]
+        set key [list $epoch $session [expr {$session eq "" ? $ordinal : -1}]]
+        set event [ashstore::getfirst $row {wait_event}]
+        switch -- $event {
+            idle/waiting {set priority 3}
+            CPU {set priority 2}
+            wait/io/table/sql/handler {set priority 1}
+            default {set priority 0}
+        }
+        set id [dict get $row ash_id]
+        if {[ashstore::mysql_sql_text $row] ne ""} {
+            set sqlkey [list $key [ashstore::getfirst $row {wait_event_type}] $event]
+            if {![dict exists $sql_rows $sqlkey] || $id >= [lindex [dict get $sql_rows $sqlkey] 0]} {
+                dict set sql_rows $sqlkey [list $id $ordinal]
+            }
+        }
+        if {![dict exists $ranks $key]} {
+            set replace 1
+        } else {
+            lassign [dict get $ranks $key] old_priority old_id
+            set replace [expr {$priority < $old_priority || ($priority == $old_priority && $id >= $old_id)}]
+        }
+        if {$replace} {
+            dict set ranks $key [list $priority $id]
+            dict set winners $key $ordinal
+        }
+        lappend keys $key
+        incr ordinal
+    }
+    set retained {}
+    set ordinal 0
+    foreach row $records key $keys {
+        if {[dict get $winners $key] == $ordinal} {
+            # Retain the selected wait exactly. Recover SQL only from another
+            # joined row with the same session, timestamp and exact wait.
+            if {[ashstore::mysql_sql_text $row] eq "" && [ashstore::getfirst $row {digest}] eq ""} {
+                set sqlkey [list $key [ashstore::getfirst $row {wait_event_type}] [ashstore::getfirst $row {wait_event}]]
+                if {[dict exists $sql_rows $sqlkey]} {
+                    set row [lindex $records [lindex [dict get $sql_rows $sqlkey] 1]]
+                }
+            }
+            lappend retained $row
+        }
+        incr ordinal
+    }
+    return $retained
+}
+
+# Native chart weights and time grid are unchanged; scale each wait class by
+# its surviving fraction, exactly as ashstore::legacy_summary does.
+proc ::ashcapture::count_wait_classes {records counts} {
+    foreach row $records {
+        set group [::ashreplay::event_group mysql [ashstore::getfirst $row {wait_event_type}]]
+        set key [list [expr {wide(ceil([dict get $row _epoch]))}] $group]
+        dict incr counts $key
+    }
+    return $counts
+}
+
+proc ::ashcapture::correct_chart {chart raw retained} {
+    set result {}
+    foreach point $chart {
+        set key [list [expr {wide([dict get $point sample_id])}] [dict get $point wait_event_type]]
+        if {[dict exists $raw $key]} {
+            set n [dict get $raw $key]
+            set kept [ashstore::getfirst $retained [list $key] 0]
+            if {!$kept} continue
+            if {$kept != $n} {
+                set field [expr {[dict exists $point AAS] ? "AAS" : "aas"}]
+                dict set point $field [expr {round(1000.0*[dict get $point $field]*$kept/$n)/1000.0}]
+            }
+        }
+        lappend result $point
+    }
+    return $result
+}
+
 proc ::ashcapture::receive {cursor} {
     variable failed
     variable ns
@@ -576,6 +642,11 @@ proc ::ashcapture::receive {cursor} {
                 # The native chart can arrive before the raw cursor in this
                 # same original poll; annotate only after both have completed.
                 set ::ashcapture::pending_chart $rows
+            } elseif {$source eq "samples" && $provider ne "pg"} {
+                set retained [deduplicate_samples $rows]
+                set ::ashcapture::raw_wait_counts [count_wait_classes $rows $::ashcapture::raw_wait_counts]
+                set ::ashcapture::retained_wait_counts [count_wait_classes $retained $::ashcapture::retained_wait_counts]
+                ashstore::append ::ashcapture::store $::ashcapture::jobid samples $retained
             } elseif {$source eq "sqlstats" && $provider ne "pg"} {
                 ashstore::append_snapshot ::ashcapture::store $::ashcapture::jobid $source $rows [dict create stats_poll_epoch $::ashcapture::poll_epoch]
             } else {
@@ -604,6 +675,9 @@ proc ::ashcapture::after_poll {} {
     variable statekey
     if {$provider eq "pg" || $failed ne ""} {return}
     try {
+        variable ns
+        ${ns}::mon_execute capture_samples
+        if {$failed ne ""} {return}
         set rows {}
         foreach row $pending_chart {
             set key [list [expr {wide([dict get $row sample_id])}] [dict get $row first_day] [expr {double([dict get $row secs])}]]
@@ -616,6 +690,7 @@ proc ::ashcapture::after_poll {} {
             }
             lappend rows $row
         }
+        set rows [correct_chart $rows $::ashcapture::raw_wait_counts $::ashcapture::retained_wait_counts]
         ashstore::append ::ashcapture::store $::ashcapture::jobid chart $rows
         set pending_chart {}
         # The unchanged native chart query covers the latest fifteen seconds.
@@ -624,11 +699,52 @@ proc ::ashcapture::after_poll {} {
         dict for {key value} $sample_offsets {
             if {[lindex $key 0]<$oldest} {dict unset sample_offsets $key}
         }
+        foreach name {raw_wait_counts retained_wait_counts} {
+            set counts [set ::ashcapture::$name]
+            dict for {key value} $counts {
+                if {[lindex $key 0]<$oldest} {dict unset counts $key}
+            }
+            set ::ashcapture::$name $counts
+        }
     } on error {message options} {
         set failed "ASH chart timestamp transfer failed across a server timezone offset change"
         set ::public(run) 0
         tsv::set ashcapture error,$statekey $failed
         catch {ashstore::finish ::ashcapture::store $::ashcapture::jobid failed $failed}
+    }
+}
+
+# The native monitor waits for each asynchronous cursor callback in vwait.
+# Keep the SQLite command alive until the whole monitor invocation returns.
+proc ::ashcapture::poll {} {
+    variable busy
+    variable stop_pending
+    variable ns
+    if {$busy || $stop_pending} {return}
+    set busy 1
+    try {
+        ${ns}::mon_loop
+    } finally {
+        set busy 0
+    }
+}
+
+proc ::ashcapture::shutdown_when_idle {state key} {
+    variable busy
+    variable stop_pending
+    set stop_pending 1
+    after cancel mon_loop
+    if {![tsv::exists ashcapture stop,$key]} {return}
+    if {$busy} {
+        after 10 [list ::ashcapture::shutdown_when_idle $state $key]
+        return
+    }
+    set code [catch {shutdown $state} message]
+    # Do not recreate the completion flag if the caller has timed out.
+    tsv::lock ashcapture {
+        if {[tsv::exists ashcapture stop,$key]} {
+            tsv::set ashcapture stop,$key [list $code $message]
+        }
     }
 }
 
@@ -650,7 +766,11 @@ proc ::ashcapture::shutdown {state} {
                 set ::ashcapture::end_predicate "AND $timeexpr <= $::ashcapture::run_end"
                 ashstore::update_metadata ::ashcapture::store $::ashcapture::jobid [dict create run_end $::ashcapture::run_end]
             }
-            foreach cursor {capture_samples capture_stats ash} {${ns}::mon_execute $cursor}
+            if {$provider eq "pg"} {
+                foreach cursor {capture_samples capture_stats ash} {${ns}::mon_execute $cursor}
+            } else {
+                foreach cursor {capture_stats ash} {${ns}::mon_execute $cursor}
+            }
             after_poll
             if {$failed eq "" && $state eq "complete"} {
                 # Do not declare ASH success for a completed benchmark when the
