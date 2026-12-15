@@ -9,6 +9,8 @@ namespace eval ::ashcapture {
     variable own_event 0
     variable changed_scheduler 0
     variable failed ""
+    variable busy 0
+    variable stop_pending 0
 }
 
 proc ::ashcapture::mysql_database_sql {} {
@@ -289,8 +291,14 @@ proc ::ashcapture::stop {{state complete}} {
     # until BOTH ASH infrastructure threads have been released.
     set failure ""
     if {[thread::exists $worker]} {
-        if {[catch {thread::send $worker [list ::ashcapture::shutdown $state]} message]} {
-            set failure "ASH final capture or cleanup failed"
+        # A synchronous stop can arrive inside the coordinator's native vwait.
+        # Retry from this thread, not from the nested coordinator event loop.
+        if {[catch {
+            while {![thread::send $worker [list ::ashcapture::shutdown_when_idle $state]]} {
+                after 10
+            }
+        } message]} {
+            set failure "ASH final capture or cleanup failed: $message"
         }
         catch {thread::release $worker}
     } else {set failure "ASH coordinator stopped unexpectedly"}
@@ -314,6 +322,8 @@ proc ::ashcapture::bootstrap {path jobid config key} {
     variable native_worker
     variable statekey
     variable failed
+    variable busy
+    set busy 1
     set statekey $key
     set failed ""
     set ::ashcapture::jobid $jobid
@@ -346,6 +356,9 @@ proc ::ashcapture::bootstrap {path jobid config key} {
         set ::ashcapture::ns $ns
         uplevel #0 [list source [file join $root src $file]]
         namespace eval :: [list namespace import ::${ns}::*]
+        # Wrap only this coordinator's periodic monitor entry point.
+        rename ::mon_loop {}
+        proc ::mon_loop {} {::ashcapture::poll}
         # Public callbacks are renderer-neutral here; desktop imports remain untouched.
         foreach name {callback_connect callback_err callback_fetch callback_mesg putsm} {
             rename ::$name {}
@@ -432,6 +445,8 @@ proc ::ashcapture::bootstrap {path jobid config key} {
         tsv::set ashcapture error,$key $failed
         catch {shutdown failed}
         tsv::set ashcapture ready,$key failed
+    } finally {
+        set busy 0
     }
 }
 proc ::ashcapture::setup_queries {} {
@@ -688,6 +703,31 @@ proc ::ashcapture::after_poll {} {
         tsv::set ashcapture error,$statekey $failed
         catch {ashstore::finish ::ashcapture::store $::ashcapture::jobid failed $failed}
     }
+}
+
+# The native monitor waits for each asynchronous cursor callback in vwait.
+# Keep the SQLite command alive until the whole monitor invocation returns.
+proc ::ashcapture::poll {} {
+    variable busy
+    variable stop_pending
+    variable ns
+    if {$busy || $stop_pending} {return}
+    set busy 1
+    try {
+        ${ns}::mon_loop
+    } finally {
+        set busy 0
+    }
+}
+
+proc ::ashcapture::shutdown_when_idle {state} {
+    variable busy
+    variable stop_pending
+    set stop_pending 1
+    after cancel mon_loop
+    if {$busy} {return 0}
+    shutdown $state
+    return 1
 }
 
 proc ::ashcapture::shutdown {state} {
