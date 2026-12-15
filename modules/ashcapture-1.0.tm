@@ -291,18 +291,27 @@ proc ::ashcapture::stop {{state complete}} {
     # until BOTH ASH infrastructure threads have been released.
     set failure ""
     if {[thread::exists $worker]} {
-        # A synchronous stop can arrive inside the coordinator's native vwait.
-        # Retry from this thread, not from the nested coordinator event loop.
+        # Never block on a synchronous send while waiting for capture or flush.
+        set deadline [expr {[clock milliseconds]+60000}]
+        tsv::set ashcapture stop,$key pending
         if {[catch {
-            while {![thread::send $worker [list ::ashcapture::shutdown_when_idle $state]]} {
+            thread::send -async $worker [list ::ashcapture::shutdown_when_idle $state $key]
+            for {set i 0} {[tsv::get ashcapture stop,$key] eq "pending"} {incr i} {
+                if {$i >= 6000 || [clock milliseconds] >= $deadline} {
+                    error "ASH shutdown timed out after 60 seconds"
+                }
+                if {![thread::exists $worker]} {error "ASH coordinator stopped unexpectedly"}
                 after 10
             }
+            lassign [tsv::get ashcapture stop,$key] code message
+            if {$code} {error $message}
         } message]} {
             set failure "ASH final capture or cleanup failed: $message"
         }
+        tsv::unset ashcapture stop,$key
         catch {thread::release $worker}
     } else {set failure "ASH coordinator stopped unexpectedly"}
-    if {[tsv::exists ashcapture error,$key]} {set failure [tsv::get ashcapture error,$key]}
+    if {$failure eq "" && [tsv::exists ashcapture error,$key]} {set failure [tsv::get ashcapture error,$key]}
     if {[tsv::exists ashcapture worker,$key]} {
         set native [tsv::get ashcapture worker,$key]
         if {[thread::exists $native]} {catch {thread::release $native}}
@@ -720,14 +729,23 @@ proc ::ashcapture::poll {} {
     }
 }
 
-proc ::ashcapture::shutdown_when_idle {state} {
+proc ::ashcapture::shutdown_when_idle {state key} {
     variable busy
     variable stop_pending
     set stop_pending 1
     after cancel mon_loop
-    if {$busy} {return 0}
-    shutdown $state
-    return 1
+    if {![tsv::exists ashcapture stop,$key]} {return}
+    if {$busy} {
+        after 10 [list ::ashcapture::shutdown_when_idle $state $key]
+        return
+    }
+    set code [catch {shutdown $state} message]
+    # Do not recreate the completion flag if the caller has timed out.
+    tsv::lock ashcapture {
+        if {[tsv::exists ashcapture stop,$key]} {
+            tsv::set ashcapture stop,$key [list $code $message]
+        }
+    }
 }
 
 proc ::ashcapture::shutdown {state} {
