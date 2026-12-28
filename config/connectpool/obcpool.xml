@@ -1,0 +1,58 @@
+<connpool>
+<!-- Use OBProxy endpoints for the same business tenant and database.
+     Set user, tenant and cluster separately. Never use sys credentials. -->
+<connections>
+    <c1>
+        <ob_host>host1</ob_host>
+        <ob_port>2883</ob_port>
+        <ob_ssl_options>-ssl false</ob_ssl_options>
+        <ob_user>root</ob_user>
+        <ob_pass></ob_pass>
+        <ob_tenant>hammerdb</ob_tenant>
+        <ob_cluster></ob_cluster>
+        <ob_dbase>tpcc</ob_dbase>
+    </c1>
+    <c2>
+        <ob_host>host2</ob_host>
+        <ob_port>2883</ob_port>
+        <ob_ssl_options>-ssl false</ob_ssl_options>
+        <ob_user>root</ob_user>
+        <ob_pass></ob_pass>
+        <ob_tenant>hammerdb</ob_tenant>
+        <ob_cluster></ob_cluster>
+        <ob_dbase>tpcc</ob_dbase>
+    </c2>
+    <c3>
+        <ob_host>host3</ob_host>
+        <ob_port>2883</ob_port>
+        <ob_ssl_options>-ssl false</ob_ssl_options>
+        <ob_user>root</ob_user>
+        <ob_pass></ob_pass>
+        <ob_tenant>hammerdb</ob_tenant>
+        <ob_cluster></ob_cluster>
+        <ob_dbase>tpcc</ob_dbase>
+    </c3>
+</connections>
+<sprocs>
+    <neworder>
+        <connections>c1 c2 c3</connections>
+        <policy>round_robin</policy>
+    </neworder>
+    <payment>
+        <connections>c1 c2 c3</connections>
+        <policy>round_robin</policy>
+    </payment>
+    <delivery>
+        <connections>c1 c2 c3</connections>
+        <policy>round_robin</policy>
+    </delivery>
+    <stocklevel>
+        <connections>c1 c2 c3</connections>
+        <policy>round_robin</policy>
+    </stocklevel>
+    <orderstatus>
+        <connections>c1 c2 c3</connections>
+        <policy>round_robin</policy>
+    </orderstatus>
+</sprocs>
+</connpool>

@@ -1928,6 +1928,8 @@ OK</programlisting>
       connect and interact with the database. Note that if you use the
       official HammerDB Docker images this step has already been done for you
       and all of the third-party client libraries have been pre-installed.
+      For OceanBase, follow the separate client installation instructions
+      below.
       This client library will also typically be installed with database
       server software. HammerDB does not statically link the third-party
       libraries to minimise executable size and provide flexibility in the
@@ -2264,6 +2266,115 @@ export ORACLE_LIBRARY=/opt/HammerDB-6.1/lib/libclntsh.so
         Architecture-matched libraries are required for Linux ARM64.</para>
       </section>
 
+      <section xml:id="oceanbase-client">
+        <title>OceanBase</title>
+
+        <para>On Linux, HammerDB uses the <literal>obmysqltcl</literal>
+        Tcl binding to load <link
+        xlink:href="https://github.com/oceanbase/obconnector-c/releases">OceanBase
+        Connector/C</link>. Install the client library
+        (<literal>libobclient</literal>) separately on the HammerDB host.
+        Choose a package for your operating system and CPU architecture.
+        Debian packages are available in the <link
+        xlink:href="https://mirrors.oceanbase.com/community/stable/debian/">OceanBase
+        community repository</link>. Available versions vary by platform.</para>
+
+        <para>If the dynamic linker cannot find <literal>libobclnt.so.2</literal>,
+        add the directory containing it to <envar>LD_LIBRARY_PATH</envar>
+        before starting HammerDB. For example, for a client installed under
+        <filename>/opt/oceanbase-2.2.14</filename>, run</para>
+
+        <programlisting>export LD_LIBRARY_PATH=/opt/oceanbase-2.2.14/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+./hammerdbcli</programlisting>
+
+        <para>Run <command>librarycheck</command> in the CLI to verify
+        that <literal>obmysqltcl</literal> loads. The client headers and
+        configuration utility are needed only when building the binding.</para>
+
+        <para>Select <guilabel>OceanBase</guilabel> in Benchmark Options or
+        run <command>dbset db ob</command> in the CLI. TPROC-C and TPROC-H use
+        an account in a MySQL-compatible business tenant. Enter the user,
+        host, port and tenant name in their separate connection fields. For
+        a direct OBServer connection, leave the cluster name empty. For an
+        OBProxy connection, enter the proxy host and port and the cluster
+        name for routing. For a cloud endpoint that identifies the tenant,
+        leave both the tenant and cluster names empty. HammerDB uses TCP
+        for all OceanBase connections. TPROC-C schema checks require
+        temporary tables, including when connecting through OBProxy.
+        The transaction counter and the timed TPROC-C driver require read access to
+        <literal>oceanbase.GV$SYSSTAT</literal>.</para>
+
+        <para>When building a TPROC-C schema, HammerDB checks whether the
+        tenant supports the JSON functions needed for bulk New Order
+        processing. The bulk procedure updates stock and inserts order
+        lines in batches. If multiple lines order the same item from the
+        same warehouse, it updates stock in line order and still inserts
+        all the lines in one statement. If the tenant fails the check or
+        rejects the bulk procedure, HammerDB tries to install the
+        row-by-row procedure. The build log
+        shows which procedure was installed. Existing schemas keep their
+        installed procedures. The client-side SQL driver always processes
+        one line at a time.</para>
+
+        <para>For a distributed schema, enable <guilabel>Distributed
+        schema</guilabel> and set the partition count before building.
+        TPROC-C partitions warehouse data by warehouse ID and duplicates
+        the ITEM table. TPROC-H creates column groups and co-locates ORDERS
+        with LINEITEM and PART with PARTSUPP. These options require a tenant
+        that supports the selected features and an account that can create
+        tablegroups. For a TPROC-C cluster connection pool, configure
+        <filename>config/connectpool/obcpool.xml</filename> with endpoints
+        for the same tenant and database.</para>
+
+        <para>The Tcl and Python examples use <command>dbset</command> and
+        <command>diset</command> in each script. Set the connection details,
+        credentials and database name consistently in the build, check, run
+        and delete scripts. For example, the Tcl settings for a direct
+        connection to a tenant named <literal>hammerdb</literal> are</para>
+
+        <programlisting>dbset db ob
+dbset bm TPC-C
+diset connection ob_host 127.0.0.1
+diset connection ob_port 2881
+diset connection ob_tenant hammerdb
+diset connection ob_cluster {}
+diset tpcc ob_user root
+diset tpcc ob_pass {}
+diset tpcc ob_dbase tpcc</programlisting>
+
+        <para>The TPROC-C examples size the schema and virtual user count
+        from the available CPUs. They enable the distributed schema for
+        200 or more warehouses and run a two-minute ramp-up followed by
+        a five-minute test.</para>
+
+        <para>The TPROC-H examples build at scale factor 10 using the
+        available CPUs and run one query stream.</para>
+
+        <warning>
+          <para>Use a new database name reserved for this test. Each shell
+          wrapper builds the schema, checks it, runs the workload, drops
+          the database and reports the results. The deletion step can
+          run even if an earlier step fails. To keep the database, run
+          the individual scripts and skip the deletion step.</para>
+        </warning>
+
+        <para>Run one of the following commands from the HammerDB directory.
+        The wrappers store the job ID under <filename>TMP</filename> and
+        use the generic HammerDB result scripts.</para>
+
+        <programlisting>bash scripts/tcl/oceanbase/tprocc/ob_tprocc.sh
+bash scripts/tcl/oceanbase/tproch/ob_tproch.sh
+bash scripts/python/oceanbase/tprocc/ob_tprocc_py.sh
+bash scripts/python/oceanbase/tproch/ob_tproch_py.sh</programlisting>
+
+        <para>If an existing <filename>database.db</filename> predates
+        OceanBase and the entry is missing, start HammerDB with a fresh
+        SQLite configuration directory. With the default settings, set
+        <envar>TMP</envar> to an empty, writable directory. If you previously
+        used OceanBase through the MySQL category, select OceanBase and
+        re-enter the connection settings for the existing schema.</para>
+      </section>
+
       <section>
         <title>PostgreSQL</title>
 
@@ -2508,6 +2619,7 @@ export ORACLE_LIBRARY=/opt/HammerDB-6.1/lib/libclntsh.so
         native ARM64 Tcl bootstrap supplied with Bawt:</para>
 
         <programlisting>uname -m
+export OB_CONFIG=/opt/oceanbase-2.2.14/bin
 cd Build/Bawt-2.1.0
 ./Build-Linux.sh arm64 Setup/HammerDB-LinuxArm64.bawt update</programlisting>
 
@@ -2545,7 +2657,7 @@ yum group install "Development Tools"</programlisting>
         <para>The HammerDB Oracle and ODBC for SQL Server client libraries
         will build without the respective Oracle and SQL Server client
         libraries, but will need them at runtime. However, the client or
-        server must be installed for all of Db2, MariaDB, PostgreSQL and MySQL
+        server must be installed for Db2, MariaDB, PostgreSQL, MySQL and OceanBase
         for the HammerDB build to be successful. The database installation
         must include both the include and lib directories. For Db2 either the
         server or client can be installed, for example
@@ -2569,6 +2681,19 @@ yum group install "Development Tools"</programlisting>
 export MARIADB_CONFIG=/opt/mariadb-11.4.4-linux-systemd-x86_64/bin
 export MYSQL_CONFIG=/opt/mysql-8.4.4-linux-glibc2.28-x86_64/bin
 </programlisting>
+
+        <para>For the Linux x64 and ARM64 builds, set
+        <envar>OB_CONFIG</envar> to the directory containing the
+        <literal>mariadb_config</literal> utility supplied by OceanBase
+        Connector/C. Keep <envar>MARIADB_CONFIG</envar> set to the MariaDB
+        installation. Verify that the OceanBase utility returns the
+        OceanBase header and library directories and that its linker flags
+        include <literal>-lobclnt</literal>.</para>
+
+        <programlisting>export OB_CONFIG=/opt/oceanbase-2.2.14/bin
+"$OB_CONFIG/mariadb_config" --variable=pkgincludedir
+"$OB_CONFIG/mariadb_config" --variable=pkglibdir
+"$OB_CONFIG/mariadb_config" --libs</programlisting>
 
         <para>In addition the source build will expect to find the python3 and
         python3-config executables that would typically already be installed
@@ -2665,7 +2790,7 @@ Resolving deltas: 100% (2564/2564), done.
         the installation will take place. Therefore, sufficient disk space and
         permissions must be available for the build to take place. Within the
         command line you are running the build make sure that you have
-        correctly set all the MARIADB_CONFIG, MYSQL_CONFIG, PG_CONFIG, and
+        correctly set all the MARIADB_CONFIG, MYSQL_CONFIG, OB_CONFIG, PG_CONFIG, and
         IBM_DB_DIR environment variables used during the build and run the
         Build-Linux.sh command for Linux x64. For Linux ARM64/aarch64 use the
         ARM64 setup and command in <link linkend="arm64-build-v61">Building
@@ -2685,6 +2810,7 @@ Resolving deltas: 100% (2564/2564), done.
         <programlisting>$ export PG_CONFIG=/opt/postgresql-17.2/bin
 $ export MARIADB_CONFIG=/opt/mariadb-11.4.4-linux-systemd-x86_64/bin
 $ export MYSQL_CONFIG=/opt/mysql-8.4.4-linux-glibc2.28-x86_64/bin
+$ export OB_CONFIG=/opt/oceanbase-2.2.14/bin
 $ echo $IBM_DB_DIR /opt/ibm/sqllib
 $ ./Build-Linux.sh x64 Setup/HammerDB-Linux.bawt update</programlisting>
 
@@ -5033,8 +5159,8 @@ GO
         follow the MySQL-compatible workflow. VillageSQL supports both TPROC-C
         and TPROC-H and uses the same TLS guidance described in <link
         linkend="mysql-family-tls-v61">SSL/TLS Connections for MySQL, MariaDB
-        and VillageSQL</link>. Some MySQL-only compatibility options (such as
-        OceanBase settings) are not VillageSQL options.</para>
+        and VillageSQL</link>. Some MySQL-only compatibility options are not
+        VillageSQL options.</para>
       </section>
 
       <section>
@@ -13704,24 +13830,6 @@ infinidb_import_for_batchinsert_delimiter=7</programlisting>
                 <entry>The MySQL Database is the database that will be created
                 containing the TPROC-H schema creation. There must have
                 sufficient free space for the database to be created.</entry>
-              </row>
-
-              <row>
-                <entry>Oceanbase Compatible</entry>
-
-                <entry>Option for Oceanbase MySQL compatible database</entry>
-              </row>
-
-              <row>
-                <entry>Oceanbase Tenant Name</entry>
-
-                <entry>Oceanbase tenant name for connection string</entry>
-              </row>
-
-              <row>
-                <entry>Oceanbase Partitions</entry>
-
-                <entry>Number of Oceanbase Partitions</entry>
               </row>
 
               <row>

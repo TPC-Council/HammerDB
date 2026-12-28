@@ -13,6 +13,7 @@ proc gendata_tpcc {} {
         "Db2" { set db "db2" }
         "MySQL" { set db "mysql" }
         "MariaDB" { set db "maria" }
+        "OceanBase" { set db "ob" }
         "VillageSQL" { set db "vsql" }
         "PostgreSQL" { set db "pg" }
     }
@@ -466,6 +467,7 @@ proc gendata_tpch {} {
         "Db2" { set db "db2" }
         "MySQL" { set db "mysql" }
         "MariaDB" { set db "maria" }
+        "OceanBase" { set db "ob" }
         "VillageSQL" { set db "vsql" }
         "PostgreSQL" { set db "pg" }
     }

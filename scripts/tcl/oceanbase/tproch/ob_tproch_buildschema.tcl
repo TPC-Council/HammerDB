@@ -1,22 +1,19 @@
 #!/bin/tclsh
 
 puts "SETTING CONFIGURATION"
-dbset db mysql
+dbset db ob
 dbset bm TPC-H
 
-diset connection mysql_host 127.0.0.1
-diset connection mysql_port 2881
-diset connection mysql_socket /tmp/mysql.sock
+diset connection ob_host 127.0.0.1
+diset connection ob_port 2881
+diset connection ob_tenant hammerdb
+diset connection ob_cluster {}
 
-diset tpch mysql_scale_fact 10
-diset tpch mysql_num_tpch_threads [ numberOfCPUs ]
-diset tpch mysql_tpch_user root
-diset tpch mysql_tpch_pass 123
-diset tpch mysql_tpch_dbase tpch
-diset tpch mysql_tpch_obcompat true
-diset tpch ob_partition_num 1
-diset tpch ob_tenant_name hmdb
-diset tpch mysql_tpch_storage_engine innodb
+diset tpch ob_scale_fact 10
+diset tpch ob_num_tpch_threads [ numberOfCPUs ]
+diset tpch ob_tpch_user root
+diset tpch ob_tpch_pass {}
+diset tpch ob_tpch_dbase tpch
 puts "SCHEMA BUILD STARTED"
 buildschema
 puts "SCHEMA BUILD COMPLETED"
