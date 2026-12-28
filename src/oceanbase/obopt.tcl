@@ -188,8 +188,19 @@ namespace eval obopt {
                         set options(tpcc,ob_allwarehouse) false
                     }
                 }
-                ob_async_scale {if {$options(tpcc,ob_async_scale) eq "true"} {set options(tpcc,ob_keyandthink) true}}
-                ob_keyandthink {if {$options(tpcc,ob_keyandthink) eq "false"} {set options(tpcc,ob_async_scale) false}}
+                ob_async_scale {
+                    if {$options(tpcc,ob_async_scale) eq "true"} {
+                        set options(tpcc,ob_keyandthink) true
+                    } else {
+                        set options(tpcc,ob_async_verbose) false
+                    }
+                }
+                ob_keyandthink {
+                    if {$options(tpcc,ob_keyandthink) eq "false"} {
+                        set options(tpcc,ob_async_scale) false
+                        set options(tpcc,ob_async_verbose) false
+                    }
+                }
                 ob_connect_pool {
                     if {$options(tpcc,ob_connect_pool) eq "true"} {
                         set options(tpcc,ob_prepared) true
@@ -199,6 +210,8 @@ namespace eval obopt {
                 ob_prepared {if {$options(tpcc,ob_prepared) eq "true"} {set options(tpcc,ob_no_stored_procs) false}}
                 ob_no_stored_procs {if {$options(tpcc,ob_no_stored_procs) eq "true"} {set options(tpcc,ob_prepared) false}}
             }
+        } elseif {$key eq "ob_refresh_on" && $options(tpch,ob_refresh_on) eq "false"} {
+            set options(tpch,ob_refresh_verbose) false
         }
         update_option_states
     }
@@ -216,7 +229,6 @@ namespace eval obopt {
             set timed [expr {$options(tpcc,ob_driver) eq "timed"}]
             foreach key {ob_rampup ob_duration ob_allwarehouse ob_timeprofile ob_async_scale} {option_enabled $key $timed}
             foreach key {ob_async_client ob_async_delay ob_async_verbose} {option_enabled $key [expr {$timed && $options(tpcc,ob_async_scale) eq "true"}]}
-            option_enabled ob_keyandthink [expr {$options(tpcc,ob_async_scale) ne "true"}]
             option_enabled ob_prepared [expr {$options(tpcc,ob_connect_pool) ne "true" && $options(tpcc,ob_no_stored_procs) ne "true"}]
             option_enabled ob_no_stored_procs [expr {$options(tpcc,ob_connect_pool) ne "true" && $options(tpcc,ob_prepared) ne "true"}]
             option_enabled ob_partition_count [expr {$options(tpcc,ob_distributed_schema) eq "true"}]
