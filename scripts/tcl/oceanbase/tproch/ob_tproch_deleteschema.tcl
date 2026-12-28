@@ -10,7 +10,6 @@ diset connection ob_cluster {}
 diset tpch ob_tpch_user root
 diset tpch ob_tpch_pass {}
 diset tpch ob_tpch_dbase tpch
-
 puts "DROP SCHEMA STARTED"
 deleteschema
 puts "DROP SCHEMA COMPLETED"

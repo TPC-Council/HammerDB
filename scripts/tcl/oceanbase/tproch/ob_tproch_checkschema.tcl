@@ -7,11 +7,9 @@ diset connection ob_port 2881
 diset connection ob_tenant hammerdb
 diset connection ob_cluster {}
 
-diset tpch ob_scale_fact 1
 diset tpch ob_tpch_user root
 diset tpch ob_tpch_pass {}
 diset tpch ob_tpch_dbase tpch
-
 puts "CHECK SCHEMA STARTED"
 checkschema
 puts "CHECK SCHEMA COMPLETED"

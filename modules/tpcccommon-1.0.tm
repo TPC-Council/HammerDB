@@ -173,12 +173,6 @@ namespace eval tpcccommon {
         if {$idx >= 0} {set allthreads [lreplace $allthreads $idx $idx]}
       }
     }
-    if {![catch {set monitors [tsv::array names oceanbaseash_workers]}]} {
-      foreach monitor $monitors {
-        set idx [lsearch -exact $allthreads $monitor]
-        if {$idx >= 0} {set allthreads [lreplace $allthreads $idx $idx]}
-      }
-    }
     set totalvirtualusers  [llength $allthreads]
     set myposition [ expr $totalvirtualusers - [lsearch -exact $allthreads $mythread]]
     return [ list $myposition $totalvirtualusers ]
@@ -203,17 +197,7 @@ namespace eval tpcccommon {
     return
   }
   #ASYNCH TIME
-  proc async_time {ast {interruptible false}} {
-    # Long login and think timers can outlast the CLI shutdown window.
-    # Use the original deadline so timer overhead does not extend the delay.
-    if {$interruptible && $ast > 10000} {
-      set deadline [expr {[clock milliseconds] + $ast}]
-      while {$ast > 10000} {
-        promise::await [promise::ptimer 10000]
-        if {[tsv::get application abort]} {return}
-        set ast [expr {max(0, $deadline - [clock milliseconds])}]
-      }
-    }
+  proc async_time { ast } {  
     promise::await [promise::ptimer $ast]
   }
   #ASYNCH KEYING TIME
@@ -228,15 +212,15 @@ namespace eval tpcccommon {
     }
   }
   #ASYNCH THINK TIME
-  proc async_thinktime { thkt clientname callingproc async_verbose {interruptible false} } {
+  proc async_thinktime { thkt clientname callingproc async_verbose } {
     set as_thkt [ expr {abs(round(log(rand()) * $thkt))} ]
     if { $async_verbose } { 
       set TIME_start [clock clicks -milliseconds]
-      async_time [ expr $as_thkt * 1000 ] $interruptible
+      async_time [ expr $as_thkt * 1000 ]
       set TIME_taken [expr ([clock clicks -milliseconds] - $TIME_start) /1000 ]
       puts "thinktime:$callingproc:$clientname:$TIME_taken secs"
     } else {
-      async_time [ expr $as_thkt * 1000 ] $interruptible
+      async_time [ expr $as_thkt * 1000 ]
     }
   }
   #Find a Valid Cluster Connect Pool Config Directory,don't look in zipped fs as user needs to edit

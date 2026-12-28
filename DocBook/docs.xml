@@ -2342,30 +2342,39 @@ diset tpcc ob_user root
 diset tpcc ob_pass {}
 diset tpcc ob_dbase tpcc</programlisting>
 
-        <para>The TPROC-H run examples set
-        <literal>ob_query_timeout</literal> to 600 seconds per query.
-        Adjust this connection setting to suit the scale factor and
-        resources available to the tenant.</para>
+        <para>The TPROC-C examples size the schema and virtual user count
+        from the available CPUs. They enable the distributed schema for
+        200 or more warehouses and run a two-minute ramp-up followed by
+        a five-minute test.</para>
+
+        <para>The TPROC-H examples build at scale factor 10 using the
+        available CPUs and run one query stream. The build and run scripts
+        set <literal>ob_query_timeout</literal> to 600 seconds per query.
+        Adjust this setting to suit the tenant's resources.</para>
 
         <warning>
-          <para>Use a disposable benchmark database. Each shell wrapper
-          builds the schema, checks it, runs the workload, drops the
-          database and reports the results. To keep the database, run the
-          individual scripts and skip the deletion step.</para>
+          <para>Use a new database name reserved for this test. Each shell
+          wrapper builds the schema, checks it, runs the workload, drops
+          the database and reports the results. The deletion step can
+          run even if an earlier step fails. To keep the database, run
+          the individual scripts and skip the deletion step.</para>
         </warning>
 
         <para>Run one of the following commands from the HammerDB directory.
         The wrappers store the job ID under <filename>TMP</filename> and
         use the generic HammerDB result scripts.</para>
 
-        <programlisting>./scripts/tcl/oceanbase/tprocc/ob_tprocc.sh
-./scripts/tcl/oceanbase/tproch/ob_tproch.sh
-./scripts/python/oceanbase/tprocc/ob_tprocc_py.sh
-./scripts/python/oceanbase/tproch/ob_tproch_py.sh</programlisting>
+        <programlisting>bash scripts/tcl/oceanbase/tprocc/ob_tprocc.sh
+bash scripts/tcl/oceanbase/tproch/ob_tproch.sh
+bash scripts/python/oceanbase/tprocc/ob_tprocc_py.sh
+bash scripts/python/oceanbase/tproch/ob_tproch_py.sh</programlisting>
 
-        <para>If you previously used OceanBase through the MySQL category,
-        select OceanBase and re-enter the connection settings for the
-        existing schema.</para>
+        <para>If an existing <filename>database.db</filename> predates
+        OceanBase and the entry is missing, start HammerDB with a fresh
+        SQLite configuration directory. With the default settings, set
+        <envar>TMP</envar> to an empty, writable directory. If you previously
+        used OceanBase through the MySQL category, select OceanBase and
+        re-enter the connection settings for the existing schema.</para>
       </section>
 
       <section>
@@ -9245,17 +9254,20 @@ event_scheduler=OFF</programlisting>
     <section xml:id="oceanbase-ash">
       <title>OceanBase Database Metrics - Active Session History</title>
 
-      <para>In the desktop GUI, select OceanBase and configure the
-      <link linkend="oceanbase-client">connection</link> for the current
-      TPROC-C or TPROC-H workload. Open <guilabel>Metrics Options</guilabel>,
-      clear <guilabel>CPU Metrics Only</guilabel> and select
-      <guilabel>Metrics Display</guilabel>.</para>
+      <para>Select OceanBase in the desktop GUI and open
+      <guilabel>Metrics Options</guilabel>. The <guilabel>Connection</guilabel>
+      tab uses the <link linkend="oceanbase-client">connection settings</link>
+      of the current TPROC-C or TPROC-H workload. On the
+      <guilabel>Settings</guilabel> tab, clear <guilabel>CPU Metrics Only</guilabel>.
+      Click <guilabel>OK</guilabel> and select <guilabel>Metrics Display</guilabel>.</para>
 
       <para>The workload account must be able to read
       <literal>oceanbase.GV$OB_ACTIVE_SESSION_HISTORY</literal>. The chart
       shows average active sessions for the tenant in completed 15-second
-      intervals. Select a time range to view its SQL, session and wait-event
-      breakdowns.</para>
+      intervals. Drag across the chart to see the top SQL, wait events and
+      sessions for that interval. SQL text and statistics are available
+      for statements still in the plan cache if the account can read
+      <literal>oceanbase.GV$OB_PLAN_CACHE_PLAN_STAT</literal>.</para>
     </section>
   </chapter>
 

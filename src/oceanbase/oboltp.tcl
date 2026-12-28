@@ -1,10 +1,26 @@
 proc build_obtpcc {} {
-    global configoceanbase
-    setlocaltpccvars [oceanbaseconfig::workload $configoceanbase tpcc]
+    global configoceanbase maxvuser suppo ntimes _ED
+    setlocaltpccvars $configoceanbase
+    set ob_ssl_options [check_ob_ssl $configoceanbase]
+    set ob_user [ob_username $ob_user $ob_tenant $ob_cluster]
+    set ob_pass [ob_password $ob_pass]
+    if {$ob_dbase eq "" || [regexp {[`\x00]} $ob_dbase]} {error "Invalid OceanBase database name"}
+    if {$ob_distributed_schema && (![string is integer -strict $ob_partition_count] || $ob_partition_count < 1 || $ob_partition_count > 8192)} {
+        error "The OceanBase partition count must be between 1 and 8192"
+    }
     set message "Create a $ob_count_ware warehouse OceanBase TPROC-C schema in database $ob_dbase\non $ob_host:$ob_port as $ob_user?"
     if {[tk_messageBox -title "Create Schema" -icon question -type yesno -message $message] ne "yes"} {return}
-    set users [expr {$ob_num_vu == 1 || $ob_count_ware == 1 ? 1 : min($ob_num_vu, $ob_count_ware) + 1}]
-    if {![obopt::start_schema TPROC-C creation $ob_query_timeout $users]} {return}
+    set maxvuser [expr {$ob_num_vu == 1 || $ob_count_ware == 1 ? 1 : min($ob_num_vu, $ob_count_ware) + 1}]
+    set suppo 1
+    set ntimes 1
+    ed_edit_clear
+    set _ED(packagekeyname) "TPROC-C creation"
+    if {[catch {load_virtual} message]} {
+        puts "Failed to create threads for schema creation: $message"
+        return
+    }
+    .ed_mainFrame.mainwin.textFrame.left.text fastinsert end "#!/usr/local/bin/tclsh9.0\n"
+    ob_connection_script
     .ed_mainFrame.mainwin.textFrame.left.text fastinsert end {
 if [catch {package require tpcccommon} ] { error "Failed to load tpcc common functions" } else { namespace import tpcccommon::* }
 
@@ -476,6 +492,16 @@ proc CreateStoredProcs { ob_handler } {
     return
 }
 
+proc CreateDatabase {handle db} {
+    puts "CHECKING DATABASE $db"
+    obmysqlexec $handle "CREATE DATABASE IF NOT EXISTS `$db` CHARACTER SET latin1 COLLATE latin1_swedish_ci"
+    obmysqluse $handle $db
+    if {[llength [obmysql::sel $handle "SHOW TABLES" -flatlist]]} {
+        error "Database $db is not empty. Specify a new or empty database."
+    }
+    obmysqlexec $handle "SET FOREIGN_KEY_CHECKS = 0"
+}
+
 proc GatherStatistics { ob_handler } {
     puts "GATHERING SCHEMA STATISTICS"
     set sql(1) "analyze table customer, district, history, item, new_order, orders, order_line, stock, warehouse"
@@ -650,11 +676,11 @@ ENGINE = InnoDB"
     # Creating the first duplicate table initializes the broadcast log stream.
     # Some OBProxy versions close that session even though the DDL succeeds, so
     # isolate it from the schema loader connection and verify after reconnecting.
-    set item_handler [oceanbasecommon::connect $host $port $ssl_options $user $password]
+    set item_handler [ConnectToOceanBase $host $port $ssl_options $user $password]
     obmysqluse $item_handler $database
     if {[catch {obmysqlexec $item_handler $sql(item)} item_message item_options]} {
         catch {obmysqlclose $item_handler}
-        set item_handler [oceanbasecommon::connect $host $port $ssl_options $user $password]
+        set item_handler [ConnectToOceanBase $host $port $ssl_options $user $password]
         obmysqluse $item_handler $database
         set item_definition [obmysql::sel $item_handler "SHOW CREATE TABLE `item`" -list]
         if {![string match {*DUPLICATE_SCOPE = 'CLUSTER'*} [lindex $item_definition 0 1]]} {
@@ -670,10 +696,10 @@ proc gettimestamp { } {
     return $tstamp
 }
 
-# tpcccommon supplies the alphabet. Its string and address generators
-# retain two unused arguments for compatibility.
 proc Customer { ob_handler d_id w_id CUST_PER_DIST } {
+    set globArray [ list 0 1 2 3 4 5 6 7 8 9 A B C D E F G H I J K L M N O P Q R S T U V W X Y Z a b c d e f g h i j k l m n o p q r s t u v w x y z ]
     set namearr [list BAR OUGHT ABLE PRI PRES ESE ANTI CALLY ATION EING]
+    set chalen [ llength $globArray ]
     set bld_cnt 1
     set c_d_id $d_id
     set c_w_id $w_id
@@ -683,14 +709,14 @@ proc Customer { ob_handler d_id w_id CUST_PER_DIST } {
     set h_amount 10.0
     puts "Loading Customer for DID=$d_id WID=$w_id"
     for {set c_id 1} {$c_id <= $CUST_PER_DIST } {incr c_id } {
-        set c_first [ MakeAlphaString 8 16 {} {} ]
+        set c_first [ MakeAlphaString 8 16 $globArray $chalen ]
         if { $c_id <= 1000 } {
             set c_last [ Lastname [ expr {$c_id - 1} ] $namearr ]
         } else {
             set nrnd [ NURand 255 0 999 123 ]
             set c_last [ Lastname $nrnd $namearr ]
         }
-        set c_add [ MakeAddress {} {} ]
+        set c_add [ MakeAddress $globArray $chalen ]
         set c_phone [ MakeNumberString ]
         if { [RandomNumber 0 1] eq 1 } {
             set c_credit "GC"
@@ -699,9 +725,9 @@ proc Customer { ob_handler d_id w_id CUST_PER_DIST } {
         }
         set disc_ran [ RandomNumber 0 50 ]
         set c_discount [ expr {$disc_ran / 100.0} ]
-        set c_data [ MakeAlphaString 300 500 {} {} ]
+        set c_data [ MakeAlphaString 300 500 $globArray $chalen ]
         append c_val_list ('$c_id', '$c_d_id', '$c_w_id', '$c_first', '$c_middle', '$c_last', '[ lindex $c_add 0 ]', '[ lindex $c_add 1 ]', '[ lindex $c_add 2 ]', '[ lindex $c_add 3 ]', '[ lindex $c_add 4 ]', '$c_phone', str_to_date('[ gettimestamp ]','%Y%m%d%H%i%s'), '$c_credit', '$c_credit_lim', '$c_discount', '$c_balance', '$c_data', '10.0', '1', '0')
-        set h_data [ MakeAlphaString 12 24 {} {} ]
+        set h_data [ MakeAlphaString 12 24 $globArray $chalen ]
         append h_val_list ('$c_id', '$c_d_id', '$c_w_id', '$c_w_id', '$c_d_id', str_to_date([ gettimestamp ],'%Y%m%d%H%i%s'), '$h_amount', '$h_data')
         if { $bld_cnt<= 999 } {
             append c_val_list ,
@@ -722,6 +748,8 @@ proc Customer { ob_handler d_id w_id CUST_PER_DIST } {
 }
 
 proc Orders { ob_handler d_id w_id MAXITEMS ORD_PER_DIST } {
+    set globArray [ list 0 1 2 3 4 5 6 7 8 9 A B C D E F G H I J K L M N O P Q R S T U V W X Y Z a b c d e f g h i j k l m n o p q r s t u v w x y z ]
+    set chalen [ llength $globArray ]
     set bld_cnt 1
     puts "Loading Orders for D=$d_id W=$w_id"
     set o_d_id $d_id
@@ -754,7 +782,7 @@ proc Orders { ob_handler d_id w_id MAXITEMS ORD_PER_DIST } {
             set ol_supply_w_id $o_w_id
             set ol_quantity 5
             set ol_amount 0.0
-            set ol_dist_info [ MakeAlphaString 24 24 {} {} ]
+            set ol_dist_info [ MakeAlphaString 24 24 $globArray $chalen ]
             if { $o_id > 2100 } {
                 set e "ol1"
                 append ol_val_list ('$o_id', '$o_d_id', '$o_w_id', '$ol', '$ol_i_id', '$ol_supply_w_id', '$ol_quantity', '$ol_amount', '$ol_dist_info', null)
@@ -799,33 +827,30 @@ proc Orders { ob_handler d_id w_id MAXITEMS ORD_PER_DIST } {
     return
 }
 
-# ITEM and STOCK use independent samples of rows marked "original".
-proc original_items {maxitems} {
-    set ids {}
-    for {set i 0} {$i < $maxitems / 10} {incr i} {
-        dict set ids [RandomNumber 0 $maxitems] 1
-    }
-    return $ids
-}
-
-proc item_data {original} {
-    set data [MakeAlphaString 26 50 {} {}]
-    if {$original} {
-        set first [RandomNumber 0 [expr {[string length $data] - 8}]]
-        set data [string replace $data $first [expr {$first + 8}] original]
-    }
-    return $data
-}
-
 proc LoadItems { ob_handler MAXITEMS } {
+    set globArray [ list 0 1 2 3 4 5 6 7 8 9 A B C D E F G H I J K L M N O P Q R S T U V W X Y Z a b c d e f g h i j k l m n o p q r s t u v w x y z ]
+    set chalen [ llength $globArray ]
     puts "Loading Item"
-    set original [original_items $MAXITEMS]
+    for {set i 0} {$i < [ expr {$MAXITEMS/10} ] } {incr i } {
+        set orig($i) 0
+    }
+    for {set i 0} {$i < [ expr {$MAXITEMS/10} ] } {incr i } {
+        set pos [ RandomNumber 0 $MAXITEMS ]
+        set orig($pos) 1
+    }
     for {set i_id 1} {$i_id <= $MAXITEMS } {incr i_id } {
         set i_im_id [ RandomNumber 1 10000 ]
-        set i_name [ MakeAlphaString 14 24 {} {} ]
+        set i_name [ MakeAlphaString 14 24 $globArray $chalen ]
         set i_price_ran [ RandomNumber 100 10000 ]
         set i_price [ format "%4.2f" [ expr {$i_price_ran / 100.0} ] ]
-        set i_data [item_data [dict exists $original $i_id]]
+        set i_data [ MakeAlphaString 26 50 $globArray $chalen ]
+        if { [ info exists orig($i_id) ] } {
+            if { $orig($i_id) eq 1 } {
+                set first [ RandomNumber 0 [ expr {[ string length $i_data] - 8}] ]
+                set last [ expr {$first + 8} ]
+                set i_data [ string replace $i_data $first $last "original" ]
+            }
+        }
         obmysql::exec $ob_handler "insert into item (`i_id`, `i_im_id`, `i_name`, `i_price`, `i_data`) VALUES ('$i_id', '$i_im_id', '$i_name', '$i_price', '$i_data')"
         if { ![ expr {$i_id % 50000} ] } {
             puts "Loading Items - $i_id"
@@ -837,17 +862,39 @@ proc LoadItems { ob_handler MAXITEMS } {
 }
 
 proc Stock { ob_handler w_id MAXITEMS } {
+    set globArray [ list 0 1 2 3 4 5 6 7 8 9 A B C D E F G H I J K L M N O P Q R S T U V W X Y Z a b c d e f g h i j k l m n o p q r s t u v w x y z ]
+    set chalen [ llength $globArray ]
     set bld_cnt 1
     puts "Loading Stock Wid=$w_id"
-    set original [original_items $MAXITEMS]
+    set s_w_id $w_id
+    for {set i 0} {$i < [ expr {$MAXITEMS/10} ] } {incr i } {
+        set orig($i) 0
+    }
+    for {set i 0} {$i < [ expr {$MAXITEMS/10} ] } {incr i } {
+        set pos [ RandomNumber 0 $MAXITEMS ]
+        set orig($pos) 1
+    }
     for {set s_i_id 1} {$s_i_id <= $MAXITEMS } {incr s_i_id } {
         set s_quantity [ RandomNumber 10 100 ]
-        append val_list "('$s_i_id','$w_id','$s_quantity'"
-        for {set d 1} {$d <= 10} {incr d} {
-            append val_list ",'[MakeAlphaString 24 24 {} {}]'"
+        set s_dist_01 [ MakeAlphaString 24 24 $globArray $chalen ]
+        set s_dist_02 [ MakeAlphaString 24 24 $globArray $chalen ]
+        set s_dist_03 [ MakeAlphaString 24 24 $globArray $chalen ]
+        set s_dist_04 [ MakeAlphaString 24 24 $globArray $chalen ]
+        set s_dist_05 [ MakeAlphaString 24 24 $globArray $chalen ]
+        set s_dist_06 [ MakeAlphaString 24 24 $globArray $chalen ]
+        set s_dist_07 [ MakeAlphaString 24 24 $globArray $chalen ]
+        set s_dist_08 [ MakeAlphaString 24 24 $globArray $chalen ]
+        set s_dist_09 [ MakeAlphaString 24 24 $globArray $chalen ]
+        set s_dist_10 [ MakeAlphaString 24 24 $globArray $chalen ]
+        set s_data [ MakeAlphaString 26 50 $globArray $chalen ]
+        if { [ info exists orig($s_i_id) ] } {
+            if { $orig($s_i_id) eq 1 } {
+                set first [ RandomNumber 0 [ expr {[ string length $s_data]} - 8 ] ]
+                set last [ expr {$first + 8} ]
+                set s_data [ string replace $s_data $first $last "original" ]
+            }
         }
-        set s_data [item_data [dict exists $original $s_i_id]]
-        append val_list ",'$s_data','0','0','0')"
+        append val_list ('$s_i_id', '$s_w_id', '$s_quantity', '$s_dist_01', '$s_dist_02', '$s_dist_03', '$s_dist_04', '$s_dist_05', '$s_dist_06', '$s_dist_07', '$s_dist_08', '$s_dist_09', '$s_dist_10', '$s_data', '0', '0', '0')
         if { $bld_cnt<= 999 } {
             append val_list ,
         }
@@ -868,13 +915,15 @@ proc Stock { ob_handler w_id MAXITEMS } {
 }
 
 proc District { ob_handler w_id DIST_PER_WARE } {
+    set globArray [ list 0 1 2 3 4 5 6 7 8 9 A B C D E F G H I J K L M N O P Q R S T U V W X Y Z a b c d e f g h i j k l m n o p q r s t u v w x y z ]
+    set chalen [ llength $globArray ]
     puts "Loading District"
     set d_w_id $w_id
     set d_ytd 30000.0
     set d_next_o_id 3001
     for {set d_id 1} {$d_id <= $DIST_PER_WARE } {incr d_id } {
-        set d_name [ MakeAlphaString 6 10 {} {} ]
-        set d_add [ MakeAddress {} {} ]
+        set d_name [ MakeAlphaString 6 10 $globArray $chalen ]
+        set d_add [ MakeAddress $globArray $chalen ]
         set d_tax_ran [ RandomNumber 10 20 ]
         set d_tax [ string replace [ format "%.2f" [ expr {$d_tax_ran / 100.0} ] ] 0 0 "" ]
         obmysql::exec $ob_handler "insert into district (`d_id`, `d_w_id`, `d_name`, `d_street_1`, `d_street_2`, `d_city`, `d_state`, `d_zip`, `d_tax`, `d_ytd`, `d_next_o_id`) values ('$d_id', '$d_w_id', '$d_name', '[ lindex $d_add 0 ]', '[ lindex $d_add 1 ]', '[ lindex $d_add 2 ]', '[ lindex $d_add 3 ]', '[ lindex $d_add 4 ]', '$d_tax', '$d_ytd', '$d_next_o_id')"
@@ -885,11 +934,13 @@ proc District { ob_handler w_id DIST_PER_WARE } {
 }
 
 proc LoadWare { ob_handler ware_start count_ware MAXITEMS DIST_PER_WARE } {
+    set globArray [ list 0 1 2 3 4 5 6 7 8 9 A B C D E F G H I J K L M N O P Q R S T U V W X Y Z a b c d e f g h i j k l m n o p q r s t u v w x y z ]
+    set chalen [ llength $globArray ]
     puts "Loading Warehouse"
     set w_ytd 300000.00
     for {set w_id $ware_start } {$w_id <= $count_ware } {incr w_id } {
-        set w_name [ MakeAlphaString 6 10 {} {} ]
-        set add [ MakeAddress {} {} ]
+        set w_name [ MakeAlphaString 6 10 $globArray $chalen ]
+        set add [ MakeAddress $globArray $chalen ]
         set w_tax_ran [ RandomNumber 10 20 ]
         set w_tax [ string replace [ format "%.2f" [ expr {$w_tax_ran / 100.0} ] ] 0 0 "" ]
         obmysql::exec $ob_handler "insert into warehouse (`w_id`, `w_name`, `w_street_1`, `w_street_2`, `w_city`, `w_state`, `w_zip`, `w_tax`, `w_ytd`) values ('$w_id', '$w_name', '[ lindex $add 0 ]', '[ lindex $add 1 ]', '[ lindex $add 2 ]' , '[ lindex $add 3 ]', '[ lindex $add 4 ]', '$w_tax', '$w_ytd')"
@@ -919,59 +970,79 @@ proc LoadOrd { ob_handler ware_start count_ware MAXITEMS ORD_PER_DIST DIST_PER_W
     return
 }
 
-proc do_tpcc { host port ssl_options count_ware user password db distributed partition_count history_pk num_vu } {
+proc do_tpcc {host port ssl_options count_ware user password db distributed partition_count history_pk num_vu} {
     set MAXITEMS 100000
     set CUST_PER_DIST 3000
     set DIST_PER_WARE 10
     set ORD_PER_DIST 3000
-    set num_vu [expr {min($num_vu, $count_ware)}]
-    set role single
-    if {$num_vu > 1 && [chk_thread]} {
+    if {$num_vu > $count_ware} {set num_vu $count_ware}
+    if {$num_vu > 1 && [chk_thread] eq "TRUE"} {
+        set threaded "MULTI-THREADED"
         lassign [findvuposition] myposition totalvirtualusers
-        set role [oceanbasecommon::loader_role $myposition $totalvirtualusers]
-    }
-    try {
-        if {$role eq "worker"} {
-            puts "Waiting for Monitor Thread..."
-            if {[loader_wait_ready] eq "ABORT"} {return}
-            set ob_handler [oceanbasecommon::connect $host $port $ssl_options $user $password $db]
-            lassign [findchunk $num_vu $count_ware $myposition] chunk mystart myend
-            puts "Loading $chunk Warehouses start:$mystart end:$myend"
-            loader_set_state $myposition active
-        } else {
-            puts "CREATING [string toupper $db] SCHEMA"
-            set ob_handler [oceanbasecommon::connect $host $port $ssl_options $user $password]
-            oceanbasecommon::create_database $ob_handler $db
-            CreateTables $ob_handler $db $distributed $partition_count $history_pk $host $port $ssl_options $user $password
-            if {$role eq "monitor"} {tsv::set application load "READY"}
-            LoadItems $ob_handler $MAXITEMS
-            set mystart 1
-            set myend $count_ware
+        switch $myposition {
+            1 {
+                puts "Monitor Thread"
+                tsv::lappend common thrdlst monitor
+                for {set th 1} {$th <= $totalvirtualusers} {incr th} {
+                    tsv::lappend common thrdlst idle
+                }
+                tsv::set application load "WAIT"
+            }
+            default {
+                puts "Worker Thread"
+                if {$myposition - 1 > $count_ware} {puts "No Warehouses to Create"; return}
+            }
         }
-        if {$role eq "monitor"} {
-            if {[loader_monitor $totalvirtualusers] eq "ABORT"} {return}
-        } else {
+    } else {
+        set threaded "SINGLE-THREADED"
+    }
+
+    if {$threaded eq "SINGLE-THREADED" || $myposition == 1} {
+        try {
+            puts "CREATING [string toupper $db] SCHEMA"
+            set ob_handler [ConnectToOceanBase $host $port $ssl_options $user $password]
+            CreateDatabase $ob_handler $db
+            CreateTables $ob_handler $db $distributed $partition_count $history_pk $host $port $ssl_options $user $password
+            if {$threaded eq "MULTI-THREADED"} {tsv::set application load "READY"}
+            LoadItems $ob_handler $MAXITEMS
+            if {$threaded eq "MULTI-THREADED" && [loader_monitor $totalvirtualusers] eq "ABORT"} {return}
+        } on error {message options} {
+            if {$threaded eq "MULTI-THREADED"} {tsv::set application load "ERROR"}
+            return -options $options $message
+        }
+    }
+
+    if {$threaded eq "SINGLE-THREADED" || $myposition != 1} {
+        try {
+            if {$threaded eq "MULTI-THREADED"} {
+                puts "Waiting for Monitor Thread..."
+                if {[loader_wait_ready 48 5000] eq "ABORT"} {return}
+                set ob_handler [ConnectToOceanBase $host $port $ssl_options $user $password $db]
+                lassign [findchunk $num_vu $count_ware $myposition] chunk mystart myend
+                puts "Loading $chunk Warehouses start:$mystart end:$myend"
+                loader_set_state $myposition active
+            } else {
+                set mystart 1
+                set myend $count_ware
+            }
             puts "Start:[clock format [clock seconds]]"
             LoadWare $ob_handler $mystart $myend $MAXITEMS $DIST_PER_WARE
             LoadCust $ob_handler $mystart $myend $CUST_PER_DIST $DIST_PER_WARE
             LoadOrd $ob_handler $mystart $myend $MAXITEMS $ORD_PER_DIST $DIST_PER_WARE
             obmysql::commit $ob_handler
             puts "End:[clock format [clock seconds]]"
-            if {$role eq "worker"} {
-                loader_set_state $myposition done
-                return
-            }
+            if {$threaded eq "MULTI-THREADED"} {loader_set_state $myposition done}
+        } on error {message options} {
+            if {$threaded eq "MULTI-THREADED"} {loader_set_state $myposition error}
+            return -options $options $message
         }
+    }
+    if {$threaded eq "SINGLE-THREADED" || $myposition == 1} {
         CreateStoredProcs $ob_handler
         GatherStatistics $ob_handler
         puts "[string toupper $db] SCHEMA COMPLETE"
-    } on error {message options} {
-        if {$role eq "monitor"} {tsv::set application load "ERROR"}
-        if {$role eq "worker"} {loader_set_state $myposition error}
-        return -options $options $message
-    } finally {
-        if {[info exists ob_handler]} {obmysqlclose $ob_handler}
     }
+    obmysqlclose $ob_handler
 }
 }
     .ed_mainFrame.mainwin.textFrame.left.text fastinsert end [list do_tpcc $ob_host $ob_port $ob_ssl_options $ob_count_ware $ob_user $ob_pass $ob_dbase \
@@ -987,13 +1058,19 @@ proc loadtimedobtpcc {} {
 }
 
 proc ob_tpcc_driver {timed} {
-    global _ED configoceanbase dbdict
-    setlocaltpccvars [oceanbaseconfig::workload $configoceanbase tpcc]
+    global _ED configoceanbase
+    setlocaltpccvars $configoceanbase
+    set ob_ssl_options [check_ob_ssl $configoceanbase]
+    set ob_user [ob_username $ob_user $ob_tenant $ob_cluster]
+    set ob_pass [ob_password $ob_pass]
     global opmode
     if {!$timed && $ob_allwarehouse} {error "Use All Warehouses requires the Timed Driver Script"}
     if {!$timed && $ob_async_scale} {error "Asynchronous Scaling requires the Timed Driver Script"}
     if {!$timed && $ob_timeprofile} {error "Time Profile requires the Timed Driver Script"}
+    if {$ob_connect_pool && $ob_no_stored_procs} {error "Cluster Connect Pool requires stored procedures"}
+    if {$ob_connect_pool} {set ob_prepared true}
     if {$ob_no_stored_procs} {set ob_prepared false}
+    if {$ob_async_scale} {set ob_keyandthink true}
     ed_edit_clear
     .ed_mainFrame.notebook select .ed_mainFrame.mainwin
     set _ED(packagekeyname) "OceanBase TPROC-C"
@@ -1001,33 +1078,29 @@ proc ob_tpcc_driver {timed} {
 #OPTIONS
 global host port ssl_options user password db total_iterations prepare RAISEERROR KEYANDTHINK
 global timed async_scale async_verbose connect_pool myposition totalvirtualusers allwarehouses
-set library [dict get $dbdict oceanbase library]
 [list set host $ob_host]
-set port $ob_port
+[list set port $ob_port]
 [list set ssl_options $ob_ssl_options]
 [list set user $ob_user]
 [list set password $ob_pass]
 [list set db $ob_dbase]
-set query_timeout $ob_query_timeout
-set total_iterations $ob_total_iterations
-set RAISEERROR $ob_raiseerror
-set KEYANDTHINK $ob_keyandthink
-set prepare $ob_prepared
+[list set total_iterations $ob_total_iterations]
+[list set RAISEERROR $ob_raiseerror]
+[list set KEYANDTHINK $ob_keyandthink]
+[list set prepare $ob_prepared]
 set timed $timed
-set rampup $ob_rampup
-set duration $ob_duration
+[list set rampup $ob_rampup]
+[list set duration $ob_duration]
 [list set mode $opmode]
-set connect_pool $ob_connect_pool
-set async_scale $ob_async_scale
-set async_client $ob_async_client
-set async_delay $ob_async_delay
-set async_verbose $ob_async_verbose
+[list set connect_pool $ob_connect_pool]
+[list set async_scale $ob_async_scale]
+[list set async_client $ob_async_client]
+[list set async_delay $ob_async_delay]
+[list set async_verbose $ob_async_verbose]
 #OPTIONS
 "
-    .ed_mainFrame.mainwin.textFrame.left.text fastinsert end {#LOAD LIBRARIES AND MODULES
-package require oceanbasecommon
-oceanbasecommon::load_client
-oceanbasecommon::configure $query_timeout
+    ob_connection_script
+    .ed_mainFrame.mainwin.textFrame.left.text fastinsert end {
 if [catch {package require tpcccommon} ] { error "Failed to load tpcc common functions" } else { namespace import tpcccommon::* }
 
 if {$async_scale} {package require promise}
@@ -1341,7 +1414,16 @@ proc open_pool {} {
     set handles {}
     try {
         dict for {name settings} [dict get $pool connections] {
-            set handle [oceanbasecommon::pool_connection $settings]
+            set user [dict get $settings ob_user]
+            if {[dict exists $settings ob_tenant] && [dict get $settings ob_tenant] ne ""} {
+                append user @ [dict get $settings ob_tenant]
+            }
+            if {[dict exists $settings ob_cluster] && [dict get $settings ob_cluster] ne ""} {
+                append user # [dict get $settings ob_cluster]
+            }
+            set pass [dict getdef $settings ob_pass {}]
+            set handle [ConnectToOceanBase [dict get $settings ob_host] [dict get $settings ob_port] \
+                [dict get $settings ob_ssl_options] $user $pass [dict get $settings ob_dbase]]
             dict set handles $name $handle
         }
         set routes {}
@@ -1366,7 +1448,7 @@ proc open_pool {} {
 proc run_client {clientname} {
     global host port ssl_options user password db total_iterations prepare RAISEERROR KEYANDTHINK
     global timed async_scale async_verbose connect_pool myposition totalvirtualusers allwarehouses
-    set connection [oceanbasecommon::connect $host $port $ssl_options $user $password $db]
+    set connection [ConnectToOceanBase $host $port $ssl_options $user $password $db]
     set handles {}
     try {
         if {$connect_pool} {
@@ -1433,7 +1515,7 @@ proc run_client {clientname} {
             if {$KEYANDTHINK} {
                 if {[tsv::get application abort]} {break}
                 if {$async_scale} {
-                    async_thinktime $think $clientname $request $async_verbose true
+                    async_thinktime $think $clientname $request $async_verbose
                 } else {thinktime $think}
             }
         }
@@ -1461,7 +1543,9 @@ proc wait_minutes {minutes} {
 }
 
 proc snapshot {handle} {
-    set trans [oceanbasecommon::transaction_count $handle]
+    set trans [obmysql::sel $handle {SELECT SUM(VALUE) FROM oceanbase.GV$SYSSTAT
+        WHERE NAME IN ('trans commit count', 'trans rollback count')} -flatlist]
+    if {![string is entier -strict $trans]} {error "OceanBase transaction counter unavailable"}
     set orders [obmysql::sel $handle "select sum(d_next_o_id) from district where d_w_id between 1 and 2147483647" -flatlist]
     if {![string is entier -strict $orders]} {error "OceanBase district order count unavailable"}
     return [list $trans $orders]
@@ -1478,9 +1562,10 @@ switch $myposition {
     1 {
         if {$mode eq "Local" || $mode eq "Primary"} {
             try {
-                set monitor [oceanbasecommon::connect $host $port $ssl_options $user $password $db]
+                set monitor [ConnectToOceanBase $host $port $ssl_options $user $password $db]
                 obmysql::autocommit $monitor 1
-                puts [oceanbasecommon::version $monitor]
+                lassign [lindex [obmysql::sel $monitor "SELECT VERSION(), @@version_comment" -list] 0] version comment
+                puts "DBVersion:$version VersionComment:$comment"
                 if {$connect_pool} {
                     if {$async_scale} {
                         initializeclientcountasync $totalvirtualusers $async_client
@@ -1524,7 +1609,7 @@ switch $myposition {
     default {
         if {$async_scale} {
             promise::async simulate_client {clientname delay} {
-                async_time $delay true
+                async_time $delay
                 if {[tsv::get application abort]} {return "$clientname:abort before login"}
                 run_client $clientname
                 return "$clientname:complete"
@@ -1546,27 +1631,80 @@ switch $myposition {
 }
 
 proc delete_obtpcc {} {
-    global configoceanbase
-    setlocaltpccvars [oceanbaseconfig::workload $configoceanbase tpcc]
+    global configoceanbase maxvuser suppo ntimes _ED
+    setlocaltpccvars $configoceanbase
+    set ob_ssl_options [check_ob_ssl $configoceanbase]
+    set ob_user [ob_username $ob_user $ob_tenant $ob_cluster]
+    set ob_pass [ob_password $ob_pass]
+    if {$ob_dbase eq "" || [regexp {[`\x00]} $ob_dbase]} {error "Invalid OceanBase database name"}
     set message "Delete the OceanBase TPROC-C schema in database $ob_dbase\non $ob_host:$ob_port as $ob_user?"
     if {[tk_messageBox -title "Delete Schema" -icon question -type yesno -message $message] ne "yes"} {return}
-    if {![obopt::start_schema TPROC-C deletion $ob_query_timeout]} {return}
-    .ed_mainFrame.mainwin.textFrame.left.text fastinsert end [list oceanbasecommon::drop_schema TPROC-C $ob_host $ob_port $ob_ssl_options $ob_user $ob_pass $ob_dbase]
+    set maxvuser 1
+    set suppo 1
+    set ntimes 1
+    ed_edit_clear
+    set _ED(packagekeyname) "TPROC-C deletion"
+    if {[catch {load_virtual} message]} {
+        puts "Failed to create threads for schema deletion: $message"
+        return
+    }
+    .ed_mainFrame.mainwin.textFrame.left.text fastinsert end "#!/usr/local/bin/tclsh9.0\n"
+    ob_connection_script
+    .ed_mainFrame.mainwin.textFrame.left.text fastinsert end {
+proc drop_tpcc {host port ssl_options user password db} {
+    set ob_handler [ConnectToOceanBase $host $port $ssl_options $user $password]
+    try {
+        obmysqlexec $ob_handler "DROP DATABASE `$db`"
+        puts "$db TPROC-C Schema has been deleted successfully."
+    } finally {
+        obmysqlclose $ob_handler
+    }
+}
+}
+    .ed_mainFrame.mainwin.textFrame.left.text fastinsert end [list drop_tpcc $ob_host $ob_port $ob_ssl_options $ob_user $ob_pass $ob_dbase]
 }
 
 proc check_obtpcc {} {
-    global configoceanbase
-    setlocaltpccvars [oceanbaseconfig::workload $configoceanbase tpcc]
+    global configoceanbase maxvuser suppo ntimes _ED
+    setlocaltpccvars $configoceanbase
+    set ob_ssl_options [check_ob_ssl $configoceanbase]
+    set ob_user [ob_username $ob_user $ob_tenant $ob_cluster]
+    set ob_pass [ob_password $ob_pass]
+    if {$ob_dbase eq "" || [regexp {[`\x00]} $ob_dbase]} {error "Invalid OceanBase database name"}
     set message "Check the OceanBase TPROC-C schema in database $ob_dbase\non $ob_host:$ob_port as $ob_user?"
     if {[tk_messageBox -title "Check Schema" -icon question -type yesno -message $message] ne "yes"} {return}
-    if {![obopt::start_schema TPROC-C check $ob_query_timeout]} {return}
+    set maxvuser 1
+    set suppo 1
+    set ntimes 1
+    ed_edit_clear
+    set _ED(packagekeyname) "TPROC-C check"
+    if {[catch {load_virtual} message]} {
+        puts "Failed to create threads for schema check: $message"
+        return
+    }
+    .ed_mainFrame.mainwin.textFrame.left.text fastinsert end "#!/usr/local/bin/tclsh9.0\n"
+    ob_connection_script
     .ed_mainFrame.mainwin.textFrame.left.text fastinsert end {
 proc check_tpcc {host port ssl_options user password dbase count_ware} {
     puts "Checking $dbase TPROC-C schema"
     set tables [ dict create warehouse $count_ware customer [ expr {$count_ware * 30000} ] district [ expr {$count_ware * 10} ] history [ expr {$count_ware * 30000} ] item 100000 new_order [ expr {$count_ware * 9000 * 0.90} ] order_line [ expr {$count_ware * 300000 * 0.99} ] orders [ expr {$count_ware * 30000} ] stock [ expr {$count_ware * 100000} ] ]
-    set ob_handler [oceanbasecommon::connect $host $port $ssl_options $user $password $dbase]
+    set ob_handler [ConnectToOceanBase $host $port $ssl_options $user $password $dbase]
     try {
-        oceanbasecommon::check_tables $ob_handler TPROC-C $dbase $tables
+        puts "Check tables and indices"
+        set existing [obmysql::sel $ob_handler "SHOW TABLES" -flatlist]
+        dict for {table expected} $tables {
+            if {[lsearch -exact -nocase $existing $table] < 0} {
+                error "TPROC-C Schema check failed, missing table $table in $dbase"
+            }
+            # The TPROC-C history primary key is optional.
+            if {$table ne "history" && ![llength [obmysql::sel $ob_handler "SHOW INDEX FROM $table" -list]]} {
+                error "TPROC-C Schema check failed, no index on $table in $dbase"
+            }
+            set count [obmysql::sel $ob_handler "SELECT COUNT(*) FROM $table" -flatlist]
+            if {$count < $expected} {
+                error "TPROC-C Schema check failed, $table in $dbase has $count rows, expected at least $expected"
+            }
+        }
         set w_id_input [obmysql::sel $ob_handler "select max(w_id) from warehouse where w_id between 1 and 2147483647" -flatlist]
         if {$count_ware != $w_id_input} {
             error "TPROC-C Schema check failed, $dbase has $w_id_input warehouses, expected $count_ware"

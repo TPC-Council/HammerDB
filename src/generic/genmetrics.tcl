@@ -321,14 +321,6 @@ proc AdjustBarHeight {cpu usr sys percent} {
 proc metrics {} {
     global rdbms cpu_only
     if {  ![ info exists cpu_only ] } { set cpu_only "false" }
-    if {[llength [info commands ::obmet::active]] && [::obmet::active] &&
-            ($rdbms ne "OceanBase" || $cpu_only)} {
-        ed_kill_metrics
-    }
-    if {$rdbms eq "OceanBase" && !$cpu_only} {
-        if {[interp exists metrics_interp]} {ed_kill_metrics}
-        return [::obmet::obmetrics]
-    }
     if { [catch {
             namespace import comm::*
             namespace import blt::*
@@ -379,6 +371,18 @@ proc metrics {} {
 		genmetrics
 	} else {
 		mariametrics
+	}
+    } elseif { $rdbms eq "OceanBase" } {
+        namespace forget oramet::*
+        namespace forget pgmet::*
+        namespace forget mysqlmet::*
+        namespace forget mariamet::*
+        namespace forget vsqlmet::*
+        namespace import obmet::*
+        if { $cpu_only } {
+		genmetrics
+	} else {
+		obmetrics
 	}
     } elseif { $rdbms eq "VillageSQL" } {
         namespace forget oramet::*
@@ -455,9 +459,7 @@ proc cpumetrics { previous } {
 proc ed_kill_metrics {args} {
     global _ED rdbms cpu_only
     if {  [ info exists cpu_only ] } { ; } else { set cpu_only "false" }
-    if {[llength [info commands ::obmet::active]] && [::obmet::active]} {
-        catch {::obmet::ob_post_kill_dbmon_cleanup}
-    } elseif { $cpu_only eq "false" } {
+    if { $cpu_only eq "false" } {
     if { $rdbms == "Oracle" } {
         catch { post_kill_dbmon_cleanup }
     } elseif { $rdbms == "PostgreSQL" } {
@@ -466,6 +468,8 @@ proc ed_kill_metrics {args} {
         catch { mysql_post_kill_dbmon_cleanup }
     } elseif { $rdbms == "MariaDB" } {
         catch { maria_post_kill_dbmon_cleanup }
+    } elseif { $rdbms == "OceanBase" } {
+        catch { ob_post_kill_dbmon_cleanup }
     } elseif { $rdbms == "VillageSQL" } {
         catch { vsql_post_kill_dbmon_cleanup }
     }

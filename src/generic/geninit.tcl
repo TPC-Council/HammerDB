@@ -60,7 +60,6 @@ if { $genericdictdb eq "" } {
 }
 
 #Load database config from SQLite database.db
-package require oceanbaseconfig
 set dbdict [ SQLite2Dict "database" ]
 if { $dbdict eq "" } {
     #Load database config from database.xml
@@ -71,8 +70,6 @@ if { $dbdict eq "" } {
 
     #Save XML content to SQLite - database.db
     Dict2SQLite "database" $dbdict
-} else {
-    set dbdict [oceanbaseconfig::merge_registry $dbdict [::XML::To_Dict $dirname/database.xml]]
 }
 
 #Start the GUI using database config
@@ -88,7 +85,7 @@ foreach { key } [ dict keys $dbdict ] {
         set dbconfdict [ ::XML::To_Dict $dirname/$key.xml ]
         Dict2SQLite $key $dbconfdict
     }
-    set $dictname [oceanbaseconfig::initialize $key $dbconfdict]
+    set $dictname $dbconfdict
     set prefix [ dict get $dbdict $key prefix ]
     lappend dbsrclist "$key/$prefix\opt.tcl" "$key/$prefix\oltp.tcl" "$key/$prefix\olap.tcl" "$key/$prefix\otc.tcl" "$key/$prefix\met.tcl"
 }

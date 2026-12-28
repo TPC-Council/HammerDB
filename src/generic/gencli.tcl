@@ -151,7 +151,7 @@ proc printresult { result threadid } {
         set AVUC "complete"
         if { [ info exists inrun ] } { unset inrun }
         catch { putscli "ALL VIRTUAL USERS COMPLETE" }
-        hdbjobs eval {INSERT INTO JOBOUTPUT VALUES($jobid, 0, 'ALL VIRTUAL USERS COMPLETE')}
+        hdbjobs eval {INSERT INTO JOBOUTPUT VALUES($jobid, 0, "ALL VIRTUAL USERS COMPLETE")}
         refreshscript
         TclReadLine::prompt
     }

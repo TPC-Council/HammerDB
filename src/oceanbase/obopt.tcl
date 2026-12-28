@@ -1,40 +1,116 @@
-# OceanBase schema, driver, counter and metrics dialogs.
-package require oceanbaseconfig
-package require oceanbasecommon
+proc ob_username {user tenant cluster} {
+    global configoceanbase
+    if {[dict get $configoceanbase connection ob_compatibility_mode] ne "mysql"} {
+        error "OceanBase currently supports only MySQL-compatible tenants"
+    }
+    foreach part [list $user $tenant $cluster] {
+        if {[regexp {[@#:\s]} $part]} {error "Use separate user, tenant and cluster fields without @, #, : or whitespace"}
+    }
+    if {$user eq ""} {error "OceanBase user is required"}
+    if {$cluster ne ""} {
+        if {$tenant eq ""} {error "OceanBase tenant is required with a cluster"}
+        return "$user@$tenant#$cluster"
+    }
+    # OB Cloud endpoints already identify the tenant, so a bare user is valid.
+    if {$tenant eq ""} {return $user}
+    return "$user@$tenant"
+}
+
+proc ob_password {value} {
+    # diset/GUI store quotemeta escapes. Decode only that alphabet, leaving
+    # literal backslashes (for example in a password containing \n) alone.
+    if {[info exists ::quote_passwords] && !$::quote_passwords} {return $value}
+    return [regsub -all {\\([][#$;{}])} $value {\1}]
+}
+
+proc check_ob_ssl {configuration} {
+    set c [dict get $configuration connection]
+    if {[dict get $c ob_ssl] ne "true"} {return {-ssl false}}
+    set result {-ssl true}
+    set key [expr {$::tcl_platform(platform) eq "windows" ? "ob_ssl_windows_capath" : "ob_ssl_linux_capath"}]
+    set path [dict get $c $key]
+    set ca [dict get $c ob_ssl_ca]
+    set two_way [expr {[dict get $c ob_ssl_two_way] eq "true"}]
+    if {$ca ne ""} {
+        set file [file join $path $ca]
+        if {![file readable $file]} {error "SSL CA file is not readable: $file"}
+        lappend result -sslca $file
+    } elseif {$path ne ""} {
+        if {![file isdirectory $path]} {error "SSL CApath is not a directory: $path"}
+        lappend result -sslcapath $path
+    }
+    if {$two_way} {
+        foreach {field flag} {ob_ssl_cert -sslcert ob_ssl_key -sslkey} {
+            set file [file join $path [dict get $c $field]]
+            if {![file isfile $file] || ![file readable $file]} {error "SSL client file is not readable: $file"}
+            lappend result $flag $file
+        }
+    }
+    if {[dict get $c ob_ssl_cipher] ne "server"} {lappend result -sslciphers [dict get $c ob_ssl_cipher]}
+    return $result
+}
+
+# Each generated script runs in a separate interpreter. Use the registered
+# binding and apply the OceanBase session timeout on every connection.
+proc ob_connection_script {} {
+    global dbdict configoceanbase
+    set library [dict get $dbdict oceanbase library]
+    set timeout [dict get $configoceanbase connection ob_query_timeout]
+    if {![string is integer -strict $timeout] || $timeout < 1} {
+        error "OceanBase query timeout must be a positive number of seconds"
+    }
+    .ed_mainFrame.mainwin.textFrame.left.text fastinsert end "
+#LOAD LIBRARIES AND MODULES
+[list set library $library]
+set ::query_timeout $timeout
+"
+    .ed_mainFrame.mainwin.textFrame.left.text fastinsert end {
+if {[catch {package require $library} message]} {error "Failed to load $library - $message"}
+
+proc ConnectToOceanBase {host port ssl_options user password {db {}}} {
+    global query_timeout
+    # Connector/C would use a Unix socket for localhost. OceanBase uses TCP.
+    if {[string equal -nocase $host localhost]} {set host 127.0.0.1}
+    set handle [obmysqlconnect -host $host -port $port {*}$ssl_options -user $user -password $password]
+    try {
+        obmysqlexec $handle "SET SESSION ob_query_timeout = [expr {wide($query_timeout) * 1000000}]"
+        if {$db ne ""} {obmysqluse $handle $db}
+        obmysql::autocommit $handle 0
+        return $handle
+    } on error {message options} {
+        obmysqlclose $handle
+        return -options $options $message
+    }
+}
+}
+}
 
 proc configobtpcc {option} {obopt::show_options tpcc $option}
 proc configobtpch {option} {obopt::show_options tpch $option}
 proc countobopts {bm} {obopt::show_options [expr {$bm eq "TPC-C" ? "tpcc" : "tpch"}] counter}
 
+proc metobopts {} {
+    global bm agent_hostname agent_id start_display cpu_only
+    if {![info exists agent_hostname]} {set agent_hostname localhost}
+    if {![info exists agent_id]} {set agent_id 0}
+    if {![info exists start_display]} {set start_display true}
+    if {![info exists cpu_only]} {set cpu_only false}
+    obopt::show_options [expr {$bm eq "TPC-C" ? "tpcc" : "tpch"}] metrics
+}
+
 namespace eval obopt {
     variable options_context
     variable option_widgets
-
-    # Schema scripts share the same editor, virtual user setup and client.
-    proc start_schema {workload action timeout {users 1}} {
-        global maxvuser suppo ntimes _ED
-        set maxvuser $users
-        set suppo 1
-        set ntimes 1
-        ed_edit_clear
-        set _ED(packagekeyname) "OceanBase $workload $action"
-        if {[catch {load_virtual} message]} {
-            puts "Failed to create threads for schema $action: $message"
-            return false
-        }
-        .ed_mainFrame.mainwin.textFrame.left.text fastinsert end "#!/usr/local/bin/tclsh9.0
-#LOAD LIBRARIES AND MODULES
-package require oceanbasecommon
-oceanbasecommon::load_client
-oceanbasecommon::configure $timeout
-"
-        return true
-    }
 
     proc option_fields {group option} {
         if {$option eq "counter"} {
             return {{tc_refresh_rate {Refresh Rate (secs)} entry} {tc_log_to_temp {Log Output to Temp} boolean}
                 {tc_unique_log_name {Use Unique Log Name} boolean} {tc_log_timestamps {Log Timestamps} boolean}}
+        }
+        if {$option eq "metrics"} {
+            return {{agent_id {Agent ID} entry} {agent_hostname {Agent Hostname} entry}
+                {start {Agent Start} button} {stop {Agent Stop} button} {status {Agent Status} button}
+                {cpu_only {CPU Metrics Only} boolean} {start_display {Start Display with Local Agent} boolean}}
         }
         if {$group eq "tpcc"} {
             set schema {{ob_count_ware {Warehouses} warehouse} {ob_num_vu {Virtual Users to Build Schema} spin}
@@ -71,7 +147,23 @@ oceanbasecommon::configure $timeout
         ttk::label $frame.l$row -text "$label :"
         set widget $frame.e$row
         set valuevar ::obopt::options($section,$key)
+        if {$section eq "metrics"} {set valuevar ::$key}
         switch $kind {
+            button {
+                switch $key {
+                    start {
+                        ttk::button $widget -text Start -command {
+                            if {$agent_hostname eq "localhost" || $agent_hostname eq [info hostname]} {
+                                agstart $agent_id $start_display
+                            } else {
+                                tk_messageBox -message "Agent hostname must be local to start, start manually on remote hosts"
+                            }
+                        }
+                    }
+                    stop {ttk::button $widget -text Stop -command {agstop $agent_hostname $agent_id}}
+                    status {ttk::button $widget -text Status -command {agstatus $agent_hostname $agent_id}}
+                }
+            }
             boolean {ttk::checkbutton $widget -variable $valuevar -onvalue true -offvalue false -command [list ::obopt::option_changed $key]}
             flag {ttk::checkbutton $widget -variable $valuevar -onvalue 1 -offvalue 0 -command [list ::obopt::option_changed $key]}
             driver {
@@ -148,6 +240,7 @@ oceanbasecommon::configure $timeout
         set ssl [expr {$options(connection,ob_ssl) eq "true"}]
         foreach key {ob_ssl_two_way ob_ssl_linux_capath ob_ssl_windows_capath ob_ssl_ca ob_ssl_cipher} {option_enabled $key $ssl}
         foreach key {ob_ssl_cert ob_ssl_key} {option_enabled $key [expr {$ssl && $options(connection,ob_ssl_two_way) eq "true"}]}
+        if {$option eq "metrics"} {return}
         if {$option eq "counter"} {
             foreach key {tc_unique_log_name tc_log_timestamps} {option_enabled $key $options(counter,tc_log_to_temp)}
         } elseif {$group eq "tpcc"} {
@@ -169,36 +262,39 @@ oceanbasecommon::configure $timeout
         variable options
         variable options_context
         variable option_widgets
-        set normalized [::oceanbaseconfig::normalize $configoceanbase]
-        catch {destroy .oboptions}
+        variable window
+        if {[info exists window]} {catch {destroy $window}}
+        set window [expr {$option eq "metrics" ? ".metric" : ".oboptions"}]
+        catch {destroy $window}
         array unset options
         array unset option_widgets
         set options_context [list $group $option]
-        dict for {section values} $normalized {
+        foreach section [list connection $group] {
+            set values [dict get $configoceanbase $section]
             dict for {key value} $values {
-                if {$key in {ob_pass ob_tpch_pass}} {set value [::oceanbasecommon::decode_password $value]}
+                if {$key in {ob_pass ob_tpch_pass}} {set value [::ob_password $value]}
                 set options($section,$key) $value
             }
         }
         if {$option eq "counter"} {
             dict for {key value} [dict get $genericdict transaction_counter] {set options(counter,$key) $value}
         }
-        ttk::toplevel .oboptions
-        wm transient .oboptions .ed_mainFrame
+        ttk::toplevel $window
+        wm transient $window .ed_mainFrame
         set workload [expr {$group eq "tpcc" ? "TPROC-C" : "TPROC-H"}]
-        set caption [dict get {all Schema build Build drive Driver counter {Transaction Counter}} $option]
-        wm title .oboptions "OceanBase $workload $caption Options"
-        ttk::frame .oboptions.mode -padding 8
-        option_row .oboptions.mode 1 connection ob_compatibility_mode {Tenant Mode} mode
-        grid columnconfigure .oboptions.mode 1 -weight 1
-        pack .oboptions.mode -fill x -padx 5
-        ttk::notebook .oboptions.tabs
-        ttk::frame .oboptions.tabs.connection -padding 8
-        ttk::frame .oboptions.tabs.settings -padding 8
-        .oboptions.tabs add .oboptions.tabs.connection -text Connection
-        .oboptions.tabs add .oboptions.tabs.settings -text Settings
-        pack .oboptions.tabs -fill both -expand 1 -padx 5 -pady 5
-        set frame .oboptions.tabs.connection
+        set caption [dict get {all Schema build Build drive Driver counter {Transaction Counter} metrics Metrics} $option]
+        wm title $window "OceanBase $workload $caption Options"
+        ttk::frame $window.mode -padding 8
+        option_row $window.mode 1 connection ob_compatibility_mode {Tenant Mode} mode
+        grid columnconfigure $window.mode 1 -weight 1
+        pack $window.mode -fill x -padx 5
+        ttk::notebook $window.tabs
+        ttk::frame $window.tabs.connection -padding 8
+        ttk::frame $window.tabs.settings -padding 8
+        $window.tabs add $window.tabs.connection -text Connection
+        $window.tabs add $window.tabs.settings -text Settings
+        pack $window.tabs -fill both -expand 1 -padx 5 -pady 5
+        set frame $window.tabs.connection
         set fields {{ob_host {OceanBase Host} entry} {ob_port {OceanBase Port} entry}
             {ob_ssl {SSL} boolean} {ob_ssl_two_way {SSL Mode} sslmode}}
         set capath [expr {$::tcl_platform(platform) eq "windows" ? "ob_ssl_windows_capath" : "ob_ssl_linux_capath"}]
@@ -211,13 +307,11 @@ oceanbasecommon::configure $timeout
         foreach {key label kind} [expr {$group eq "tpcc" ?
             {ob_user {OceanBase User} entry ob_pass {OceanBase User Password} password ob_dbase {TPROC-C OceanBase Database} entry} :
             {ob_tpch_user {OceanBase User} entry ob_tpch_pass {OceanBase User Password} password ob_tpch_dbase {TPROC-H OceanBase Database} entry}}] {
-            if {$option eq "counter" && $kind eq "entry" && [string match *dbase $key]} {continue}
+            if {$option in {counter metrics} && [string match *dbase $key]} {continue}
             option_row $frame [incr row] $group $key $label $kind
         }
         grid columnconfigure $frame 1 -weight 1
-        # Match native MySQL: size the settings frame to its controls rather
-        # than placing every dialog in a fixed-height scrolling canvas.
-        set parent .oboptions.tabs.settings
+        set parent $window.tabs.settings
         ttk::frame $parent.fields -padding 4
         pack $parent.fields -fill both -expand 1
         set frame $parent.fields
@@ -225,10 +319,8 @@ oceanbasecommon::configure $timeout
         foreach field [option_fields $group $option] {
             lassign $field key label kind
             set section $group
-            if {$option eq "counter"} {
-                set section counter
-                if {$kind eq "boolean"} {set kind flag}
-            }
+            if {$option in {counter metrics}} {set section $option}
+            if {$option eq "counter" && $kind eq "boolean"} {set kind flag}
             option_row $frame [incr row] $section $key $label $kind
         }
         if {$group eq "tpcc" && $option in {all drive}} {
@@ -236,94 +328,72 @@ oceanbasecommon::configure $timeout
             grid $frame.poolhelp -row [incr row] -column 0 -columnspan 2 -sticky w -padx 5 -pady 5
         }
         grid columnconfigure $frame 1 -weight 1
-        ttk::frame .oboptions.buttons
-        ttk::button .oboptions.buttons.cancel -text Cancel -command {destroy .oboptions}
-        ttk::button .oboptions.buttons.ok -text OK -command ::obopt::save_options
-        pack .oboptions.buttons.cancel .oboptions.buttons.ok -side right -padx 5 -pady 5
-        pack .oboptions.buttons -fill x
+        ttk::frame $window.buttons
+        ttk::button $window.buttons.cancel -text Cancel -command [list destroy $window]
+        ttk::button $window.buttons.ok -text OK -command ::obopt::save_options
+        pack $window.buttons.cancel $window.buttons.ok -side right -padx 5 -pady 5
+        pack $window.buttons -fill x
         update_option_states
-        if {$option eq "drive" || $option eq "counter"} {.oboptions.tabs select .oboptions.tabs.settings}
-        wm geometry .oboptions +50+50
+        if {$option in {drive counter metrics}} {$window.tabs select $window.tabs.settings}
+        wm geometry $window +50+50
     }
 
-
     proc save_options {} {
-        global configoceanbase
+        global configoceanbase genericdict agent_id
+        variable window
         variable options
+        variable option_widgets
         variable options_context
-        set updated [::oceanbaseconfig::normalize $configoceanbase]
-        foreach entry [array names options] {
-            lassign [split $entry ,] group key
-            if {$group eq "counter"} {continue}
-            set value $options($entry)
-            if {$key in {ob_pass ob_tpch_pass}} {set value [quotemeta $value]}
-            dict set updated $group $key $value
-        }
-        if {[catch {::oceanbaseconfig::validate $updated} message]} {
-            tk_messageBox -parent .oboptions -icon error -message $message
+        lassign $options_context group option
+        if {$option eq "metrics" && ![string is integer -strict $agent_id]} {
+            tk_messageBox -parent $window -icon error -message "Agent id must be an integer"
             return
         }
-        if {[catch {::oceanbasecommon::ssl_options $updated} message]} {
-            tk_messageBox -parent .oboptions -icon error -message $message
-            return
-        }
-        if {[info exists options_context] && [lindex $options_context 1] eq "counter"} {
+        if {$option eq "counter"} {
             set interval $options(counter,tc_refresh_rate)
             if {![string is integer -strict $interval] || $interval < 1 || $interval >= 60} {
-                tk_messageBox -parent .oboptions -icon error -message "Refresh rate must be more than 0 secs and less than 60 secs"
+                tk_messageBox -parent $window -icon error -message "Refresh rate must be more than 0 secs and less than 60 secs"
                 return
             }
         }
-        set counter_settings {}
-        if {[info exists options_context] && [lindex $options_context 1] eq "counter"} {
-            foreach key {tc_refresh_rate tc_log_to_temp tc_unique_log_name tc_log_timestamps} {
-                set value $options(counter,$key)
-                if {$key in {tc_unique_log_name tc_log_timestamps} && !$options(counter,tc_log_to_temp)} {set value 0}
-                dict set counter_settings $key $value
+        if {$option in {all build}} {
+            if {$group eq "tpcc"} {
+                set options(tpcc,ob_count_ware) [verify_warehouse $options(tpcc,ob_count_ware) 100000]
+                set options(tpcc,ob_num_vu) [verify_build_threads $options(tpcc,ob_num_vu) $options(tpcc,ob_count_ware)]
+            } else {
+                set options(tpch,ob_num_tpch_threads) [verify_build_threads $options(tpch,ob_num_tpch_threads) 512]
             }
         }
-        if {[catch {::oceanbaseconfig::save $updated $counter_settings} message]} {
-            tk_messageBox -parent .oboptions -icon error -message "Cannot save OceanBase options: $message"
+        set fields {}
+        foreach key [array names option_widgets] {
+            if {![string match ob_* $key]} {continue}
+            set section [expr {[dict exists $configoceanbase connection $key] ? "connection" : $group}]
+            set widget $option_widgets($key)
+            if {[winfo class $widget] in {TEntry TSpinbox TCombobox}} {
+                dict set fields $section $key [list $widget get]
+            } else {
+                dict set fields $section $key $options($section,$key)
+            }
+        }
+        set previous $configoceanbase
+        copyfieldstoconfig configoceanbase $fields $group
+        set passkey [expr {$group eq "tpcc" ? "ob_pass" : "ob_tpch_pass"}]
+        dict set configoceanbase $group $passkey [quotemeta [dict get $configoceanbase $group $passkey]]
+        if {[catch {check_ob_ssl $configoceanbase} message]} {
+            set configoceanbase $previous
+            tk_messageBox -parent $window -icon error -message $message
             return
         }
-        set configoceanbase $updated
-        if {[info exists options_context] && [lindex $options_context 1] eq "counter"} {
-            global genericdict
-            dict for {key value} $counter_settings {
-                dict set genericdict transaction_counter $key $value
+        Dict2SQLite "oceanbase" $configoceanbase
+        if {$option eq "counter"} {
+            foreach key {tc_refresh_rate tc_log_to_temp tc_unique_log_name tc_log_timestamps} {
+                dict set genericdict transaction_counter $key $options(counter,$key)
             }
+            catch {destroy .tc}
         }
-        destroy .oboptions
-        if {[info exists options_context] && [lindex $options_context 1] eq "drive"} {
-            if {[lindex $options_context 0] eq "tpcc"} {loadtpcc} else {loadtpch}
+        destroy $window
+        if {$option eq "drive"} {
+            if {$group eq "tpcc"} {loadtpcc} else {loadtpch}
         }
     }
-
-}
-
-# Reuse the existing host CPU agent controls. Database metrics use the selected
-# OceanBase workload's connection, including tenant routing and TLS settings.
-proc metobopts {} {
-    global cpu_only
-    if {![info exists cpu_only]} {set cpu_only false}
-    set ::obopt::metrics_cpu_only $cpu_only
-    metgenopts
-    wm title .metric {OceanBase Metrics Options}
-    .metric.f1.h2 configure -text {OceanBase Metrics}
-    ttk::label .metric.f1.ash -text {ASH uses the current OceanBase workload connection and credentials.} -wraplength 360
-    grid .metric.f1.ash -row 1 -column 0 -columnspan 2 -sticky w -pady 5
-    ttk::label .metric.f1.cpu_label -text {CPU Metrics Only :}
-    ttk::checkbutton .metric.f1.cpu_only -variable ::obopt::metrics_cpu_only -onvalue true -offvalue false
-    grid .metric.f1.cpu_label -row 2 -column 0 -sticky e
-    grid .metric.f1.cpu_only -row 2 -column 1 -sticky w
-    ttk::label .metric.f1.agent_label -text {The agent settings below apply to host CPU metrics.}
-    grid .metric.f1.agent_label -row 3 -column 0 -columnspan 2 -sticky w -pady 5
-    .metric.b5 configure -command [list ::obopt::accept_metrics_options [.metric.b5 cget -command]]
-    .metric.f1.e3 configure -command [list ::obopt::accept_metrics_options [.metric.f1.e3 cget -command]]
-    update idletasks
-}
-
-proc obopt::accept_metrics_options {agent_command} {
-    set ::cpu_only $::obopt::metrics_cpu_only
-    uplevel #0 $agent_command
 }

@@ -26,7 +26,7 @@ proc printresult { result threadid } {
         if { [ info exists inrun ] } {
             unset inrun
         }
-        hdbjobs eval {INSERT INTO JOBOUTPUT VALUES($jobid, 0, 'ALL VIRTUAL USERS COMPLETE')}
+        hdbjobs eval {INSERT INTO JOBOUTPUT VALUES($jobid, 0, "ALL VIRTUAL USERS COMPLETE")}
         ed_status_message -finish "COMPLETE"
     }
 }
