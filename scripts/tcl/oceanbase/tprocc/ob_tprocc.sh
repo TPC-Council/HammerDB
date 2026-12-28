@@ -1,6 +1,5 @@
-#!/usr/bin/env bash
-export TMP="$PWD/TMP"
-mkdir -p "$TMP"
+export TMP=`pwd`/TMP
+mkdir -p $TMP
 
 echo "BUILD HAMMERDB SCHEMA"
 echo "+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-"

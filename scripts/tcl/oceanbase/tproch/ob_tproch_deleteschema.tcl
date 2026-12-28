@@ -1,3 +1,5 @@
+#!/bin/tclsh
+
 puts "SETTING CONFIGURATION"
 dbset db ob
 dbset bm TPC-H
@@ -10,6 +12,6 @@ diset connection ob_cluster {}
 diset tpch ob_tpch_user root
 diset tpch ob_tpch_pass {}
 diset tpch ob_tpch_dbase tpch
-puts "DROP SCHEMA STARTED"
+puts " DROP SCHEMA STARTED"
 deleteschema
 puts "DROP SCHEMA COMPLETED"

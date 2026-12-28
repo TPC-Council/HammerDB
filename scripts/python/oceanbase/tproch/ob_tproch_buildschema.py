@@ -6,7 +6,6 @@ diset('connection','ob_host','127.0.0.1')
 diset('connection','ob_port','2881')
 diset('connection','ob_tenant','hammerdb')
 diset('connection','ob_cluster','{}')
-diset('connection','ob_query_timeout','600')
 
 vu = tclpy.eval('numberOfCPUs')
 diset('tpch','ob_scale_fact','10')

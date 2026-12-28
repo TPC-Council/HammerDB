@@ -2348,9 +2348,7 @@ diset tpcc ob_dbase tpcc</programlisting>
         a five-minute test.</para>
 
         <para>The TPROC-H examples build at scale factor 10 using the
-        available CPUs and run one query stream. The build and run scripts
-        set <literal>ob_query_timeout</literal> to 600 seconds per query.
-        Adjust this setting to suit the tenant's resources.</para>
+        available CPUs and run one query stream.</para>
 
         <warning>
           <para>Use a new database name reserved for this test. Each shell
@@ -2617,10 +2615,8 @@ bash scripts/python/oceanbase/tproch/ob_tproch_py.sh</programlisting>
         client libraries. Check the host architecture with uname -m; an
         aarch64 result identifies a native ARM64 Linux host.</para>
 
-        <para>Set the client paths for the ARM64 installations, including
-        <envar>OB_CONFIG</envar> for OceanBase Connector/C. From the
-        HammerDB source checkout, use the ARM64 setup file and native
-        ARM64 Tcl bootstrap supplied with Bawt.</para>
+        <para>From the HammerDB source checkout, use the ARM64 setup file and
+        native ARM64 Tcl bootstrap supplied with Bawt:</para>
 
         <programlisting>uname -m
 export OB_CONFIG=/opt/oceanbase-2.2.14/bin
