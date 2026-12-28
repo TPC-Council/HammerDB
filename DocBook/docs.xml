@@ -9250,25 +9250,6 @@ event_scheduler=OFF</programlisting>
       benchmark performance is associated with database wait activity, active
       sessions or SQL execution behaviour.</para>
     </section>
-
-    <section xml:id="oceanbase-ash">
-      <title>OceanBase Database Metrics - Active Session History</title>
-
-      <para>Select OceanBase in the desktop GUI and open
-      <guilabel>Metrics Options</guilabel>. The <guilabel>Connection</guilabel>
-      tab uses the <link linkend="oceanbase-client">connection settings</link>
-      of the current TPROC-C or TPROC-H workload. On the
-      <guilabel>Settings</guilabel> tab, clear <guilabel>CPU Metrics Only</guilabel>.
-      Click <guilabel>OK</guilabel> and select <guilabel>Metrics Display</guilabel>.</para>
-
-      <para>The workload account must be able to read
-      <literal>oceanbase.GV$OB_ACTIVE_SESSION_HISTORY</literal>. The chart
-      shows average active sessions for the tenant in completed 15-second
-      intervals. Drag across the chart to see the top SQL, wait events and
-      sessions for that interval. SQL text and statistics are available
-      for statements still in the plan cache if the account can read
-      <literal>oceanbase.GV$OB_PLAN_CACHE_PLAN_STAT</literal>.</para>
-    </section>
   </chapter>
 
   <chapter>

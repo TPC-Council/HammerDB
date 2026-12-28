@@ -2896,8 +2896,6 @@ proc metricsopts {} {
         metmysqlopts
     } elseif { $rdbms eq "MariaDB" } {
         metmariaopts
-    } elseif { $rdbms eq "OceanBase" } {
-        metobopts
     } elseif { $rdbms eq "VillageSQL" } {
         metvsqlopts
     } else {

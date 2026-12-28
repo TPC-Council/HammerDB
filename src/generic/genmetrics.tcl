@@ -372,18 +372,6 @@ proc metrics {} {
 	} else {
 		mariametrics
 	}
-    } elseif { $rdbms eq "OceanBase" } {
-        namespace forget oramet::*
-        namespace forget pgmet::*
-        namespace forget mysqlmet::*
-        namespace forget mariamet::*
-        namespace forget vsqlmet::*
-        namespace import obmet::*
-        if { $cpu_only } {
-		genmetrics
-	} else {
-		obmetrics
-	}
     } elseif { $rdbms eq "VillageSQL" } {
         namespace forget oramet::*
         namespace forget pgmet::*
@@ -468,8 +456,6 @@ proc ed_kill_metrics {args} {
         catch { mysql_post_kill_dbmon_cleanup }
     } elseif { $rdbms == "MariaDB" } {
         catch { maria_post_kill_dbmon_cleanup }
-    } elseif { $rdbms == "OceanBase" } {
-        catch { ob_post_kill_dbmon_cleanup }
     } elseif { $rdbms == "VillageSQL" } {
         catch { vsql_post_kill_dbmon_cleanup }
     }

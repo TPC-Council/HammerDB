@@ -89,15 +89,6 @@ proc configobtpcc {option} {obopt::show_options tpcc $option}
 proc configobtpch {option} {obopt::show_options tpch $option}
 proc countobopts {bm} {obopt::show_options [expr {$bm eq "TPC-C" ? "tpcc" : "tpch"}] counter}
 
-proc metobopts {} {
-    global bm agent_hostname agent_id start_display cpu_only
-    if {![info exists agent_hostname]} {set agent_hostname localhost}
-    if {![info exists agent_id]} {set agent_id 0}
-    if {![info exists start_display]} {set start_display true}
-    if {![info exists cpu_only]} {set cpu_only false}
-    obopt::show_options [expr {$bm eq "TPC-C" ? "tpcc" : "tpch"}] metrics
-}
-
 namespace eval obopt {
     variable options_context
     variable option_widgets
@@ -106,11 +97,6 @@ namespace eval obopt {
         if {$option eq "counter"} {
             return {{tc_refresh_rate {Refresh Rate (secs)} entry} {tc_log_to_temp {Log Output to Temp} boolean}
                 {tc_unique_log_name {Use Unique Log Name} boolean} {tc_log_timestamps {Log Timestamps} boolean}}
-        }
-        if {$option eq "metrics"} {
-            return {{agent_id {Agent ID} entry} {agent_hostname {Agent Hostname} entry}
-                {start {Agent Start} button} {stop {Agent Stop} button} {status {Agent Status} button}
-                {cpu_only {CPU Metrics Only} boolean} {start_display {Start Display with Local Agent} boolean}}
         }
         if {$group eq "tpcc"} {
             set schema {{ob_count_ware {Warehouses} warehouse} {ob_num_vu {Virtual Users to Build Schema} spin}
@@ -147,23 +133,7 @@ namespace eval obopt {
         ttk::label $frame.l$row -text "$label :"
         set widget $frame.e$row
         set valuevar ::obopt::options($section,$key)
-        if {$section eq "metrics"} {set valuevar ::$key}
         switch $kind {
-            button {
-                switch $key {
-                    start {
-                        ttk::button $widget -text Start -command {
-                            if {$agent_hostname eq "localhost" || $agent_hostname eq [info hostname]} {
-                                agstart $agent_id $start_display
-                            } else {
-                                tk_messageBox -message "Agent hostname must be local to start, start manually on remote hosts"
-                            }
-                        }
-                    }
-                    stop {ttk::button $widget -text Stop -command {agstop $agent_hostname $agent_id}}
-                    status {ttk::button $widget -text Status -command {agstatus $agent_hostname $agent_id}}
-                }
-            }
             boolean {ttk::checkbutton $widget -variable $valuevar -onvalue true -offvalue false -command [list ::obopt::option_changed $key]}
             flag {ttk::checkbutton $widget -variable $valuevar -onvalue 1 -offvalue 0 -command [list ::obopt::option_changed $key]}
             driver {
@@ -240,7 +210,6 @@ namespace eval obopt {
         set ssl [expr {$options(connection,ob_ssl) eq "true"}]
         foreach key {ob_ssl_two_way ob_ssl_linux_capath ob_ssl_windows_capath ob_ssl_ca ob_ssl_cipher} {option_enabled $key $ssl}
         foreach key {ob_ssl_cert ob_ssl_key} {option_enabled $key [expr {$ssl && $options(connection,ob_ssl_two_way) eq "true"}]}
-        if {$option eq "metrics"} {return}
         if {$option eq "counter"} {
             foreach key {tc_unique_log_name tc_log_timestamps} {option_enabled $key $options(counter,tc_log_to_temp)}
         } elseif {$group eq "tpcc"} {
@@ -263,8 +232,7 @@ namespace eval obopt {
         variable options_context
         variable option_widgets
         variable window
-        if {[info exists window]} {catch {destroy $window}}
-        set window [expr {$option eq "metrics" ? ".metric" : ".oboptions"}]
+        set window .oboptions
         catch {destroy $window}
         array unset options
         array unset option_widgets
@@ -282,7 +250,7 @@ namespace eval obopt {
         ttk::toplevel $window
         wm transient $window .ed_mainFrame
         set workload [expr {$group eq "tpcc" ? "TPROC-C" : "TPROC-H"}]
-        set caption [dict get {all Schema build Build drive Driver counter {Transaction Counter} metrics Metrics} $option]
+        set caption [dict get {all Schema build Build drive Driver counter {Transaction Counter}} $option]
         wm title $window "OceanBase $workload $caption Options"
         ttk::frame $window.mode -padding 8
         option_row $window.mode 1 connection ob_compatibility_mode {Tenant Mode} mode
@@ -307,7 +275,7 @@ namespace eval obopt {
         foreach {key label kind} [expr {$group eq "tpcc" ?
             {ob_user {OceanBase User} entry ob_pass {OceanBase User Password} password ob_dbase {TPROC-C OceanBase Database} entry} :
             {ob_tpch_user {OceanBase User} entry ob_tpch_pass {OceanBase User Password} password ob_tpch_dbase {TPROC-H OceanBase Database} entry}}] {
-            if {$option in {counter metrics} && [string match *dbase $key]} {continue}
+            if {$option eq "counter" && [string match *dbase $key]} {continue}
             option_row $frame [incr row] $group $key $label $kind
         }
         grid columnconfigure $frame 1 -weight 1
@@ -319,8 +287,10 @@ namespace eval obopt {
         foreach field [option_fields $group $option] {
             lassign $field key label kind
             set section $group
-            if {$option in {counter metrics}} {set section $option}
-            if {$option eq "counter" && $kind eq "boolean"} {set kind flag}
+            if {$option eq "counter"} {
+                set section counter
+                if {$kind eq "boolean"} {set kind flag}
+            }
             option_row $frame [incr row] $section $key $label $kind
         }
         if {$group eq "tpcc" && $option in {all drive}} {
@@ -334,21 +304,17 @@ namespace eval obopt {
         pack $window.buttons.cancel $window.buttons.ok -side right -padx 5 -pady 5
         pack $window.buttons -fill x
         update_option_states
-        if {$option in {drive counter metrics}} {$window.tabs select $window.tabs.settings}
+        if {$option in {drive counter}} {$window.tabs select $window.tabs.settings}
         wm geometry $window +50+50
     }
 
     proc save_options {} {
-        global configoceanbase genericdict agent_id
+        global configoceanbase genericdict
         variable window
         variable options
         variable option_widgets
         variable options_context
         lassign $options_context group option
-        if {$option eq "metrics" && ![string is integer -strict $agent_id]} {
-            tk_messageBox -parent $window -icon error -message "Agent id must be an integer"
-            return
-        }
         if {$option eq "counter"} {
             set interval $options(counter,tc_refresh_rate)
             if {![string is integer -strict $interval] || $interval < 1 || $interval >= 60} {
