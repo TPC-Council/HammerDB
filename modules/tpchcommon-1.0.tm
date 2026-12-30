@@ -154,6 +154,10 @@ namespace eval tpchcommon {
       lappend dist_weights($dist_type) $dist_value 
       incr i
     }
+    variable nativeBuild
+    if {$nativeBuild} {
+      ::hdbgen::dist $name $dist_names($name) $dist_weights($name) $max_weight
+    }
   }
   #LEAP
   proc LEAP { y } {
@@ -402,6 +406,88 @@ proc mk_time_bcp { index } {
   #TEXT BUILD
   proc TEXT_1 { avg } {
     return [ dbg_text_1 [ expr {$avg * 0.4} ] [ expr {$avg * 1.6} ] ] 
+  }
+  # The date table is local to each loader. Index zero is unused.
+  proc build_dates {formatter} {
+    set days [list {}]
+    for {set d 1} {$d<=2557} {incr d} {lappend days [$formatter $d]}
+    return $days
+  }
+
+  # Build one order and its 1..7 lines. Only the alternating customer
+  # adjustment persists across orders, as in the original driver loops.
+  proc build_order {i upd sf deltaVar days cutoff} {
+    upvar 1 $deltaVar delta
+    set seq [expr {$upd == 0 ? 0 : 1 + $upd / 100}]
+    set key [mk_sparse $i $seq]
+    set maximum [expr {150000*$sf}]
+    set customer [RandomNumber 1 $maximum]
+    while {$customer % 3 == 0} {
+      set customer [expr {min($customer+$delta,$maximum)}]
+      set delta [expr {-$delta}]
+    }
+    set day [RandomNumber 92002 [expr {92001+2557-(121+30)-1}]]
+    set priority [pick_str_1 o_oprio]
+    set clerk [format Clerk#%09d [RandomNumber 1 [expr {$sf*1000}]]]
+    set comment [TEXT_1 49]
+    set count [RandomNumber 1 7]
+    set cents 0
+    set filled 0
+    set lines {}
+    for {set n 1} {$n<=$count} {incr n} {
+      lassign [build_line $sf $day $cutoff] qty discount tax instruction mode text \
+          part supplier price amount ship commit receipt flag shipped
+      incr cents $amount
+      if {$shipped} {incr filled}
+      lappend lines [lindex $days $ship] $key $discount $price $supplier $qty $flag \
+          $part [expr {$shipped ? "F" : "O"}] $tax [lindex $days $commit] \
+          [lindex $days $receipt] $mode $n $instruction $text
+    }
+    set status [expr {$filled == 0 ? "O" : ($filled == $count ? "F" : "P")}]
+    return [list [lindex $days [expr {$day-92001}]] $key $customer $priority 0 $clerk \
+        $status [expr {double($cents)/100}] $comment $count $lines]
+  }
+
+  # Integer prices and date offsets for a build line. Query/refresh functions stay unchanged.
+  proc order_cutoff {} {
+    set lo 92001
+    set hi 94559
+    while {$hi-$lo>1} {
+      set mid [expr {($hi+$lo)/2}]
+      if {[julian $mid]<=95168} {set lo $mid} else {set hi $mid}
+    }
+    return $lo
+  }
+  proc retail_cents {p} {
+    return [expr {90000+($p/10)%20001+($p%1000)*100}]
+  }
+  proc build_line {sf date cutoff} {
+    set qty [RandomNumber 1 50]
+    set discount [RandomNumber 0 10]
+    set tax [RandomNumber 0 8]
+    set inst [pick_str_1 instruct]
+    set mode [pick_str_1 smode]
+    set text [TEXT_1 27]
+    set part [RandomNumber 1 [expr {200000*$sf}]]
+    set supplier [PART_SUPP_BRIDGE $part [RandomNumber 0 3] $sf]
+    set cents [expr {[retail_cents $part]*$qty}]
+    set amount [expr {(($cents*(100-$discount))/100)*(100+$tax)/100}]
+    set ship [expr {$date+[RandomNumber 1 121]}]
+    set commit [expr {$date+[RandomNumber 30 90]}]
+    set receipt [expr {$ship+[RandomNumber 1 30]}]
+    set flag N
+    if {$receipt<=$cutoff} {set flag [pick_str_1 rflag]}
+    set rates {0.00 0.01 0.02 0.03 0.04 0.05 0.06 0.07 0.08 0.09 0.10}
+    return [list $qty [lindex $rates $discount] [lindex $rates $tax] $inst $mode $text \
+        $part $supplier [format %d.%02d [expr {$cents/100}] [expr {$cents%100}]] \
+        $amount [expr {$ship-92001}] [expr {$commit-92001}] [expr {$receipt-92001}] \
+        $flag [expr {$ship<=$cutoff}]]
+  }
+  # Bind only build commands. Retain all Tcl procedures on load failure.
+  variable nativeBuild 0
+  if {![catch {package require hdbgen 0.5}]} {
+    namespace import -force ::hdbgen::pick_str_1 ::hdbgen::V_STR ::hdbgen::TEXT_1 ::hdbgen::build_line
+    set nativeBuild 1
   }
   #TPCH DRIVER PROCEDURES
   #PICK STR DRIVER

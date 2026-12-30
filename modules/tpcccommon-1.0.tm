@@ -60,41 +60,50 @@ namespace eval tpcccommon {
     set name [ concat [ lindex $namearr [ expr {( $num / 100 ) % 10 }] ][ lindex $namearr [ expr {( $num / 10 ) % 10 }] ][ lindex $namearr [ expr {( $num / 1 ) % 10 }]]]
     return $name
   }
-  #ALPHA STRING
-  set alphanumArray [ list 0 1 2 3 4 5 6 7 8 9 A B C D E F G H I J K L M N O P Q R S T U V W X Y Z a b c d e f g h i j k l m n o p q r s t u v w x y z ]
-  set alphanumLength [ llength $alphanumArray ]
+  # Prefer the shared native generator. Keep Tcl for unbundled builds.
+  if {[catch {
+    package require hdbgen 0.1
+    namespace import ::hdbgen::MakeAlphaString
+    if {![llength [info commands ::tpcccommon::MakeAlphaString]]} {
+      error "Missing MakeAlphaString"
+    }
+  }]} {
+    #ALPHA STRING
+    set alphanumArray [ list 0 1 2 3 4 5 6 7 8 9 A B C D E F G H I J K L M N O P Q R S T U V W X Y Z a b c d e f g h i j k l m n o p q r s t u v w x y z ]
+    set alphanumLength [ llength $alphanumArray ]
 
-  proc CreateListProduct2 { chArray chalen } {
-    for {set i 0} {$i < $chalen} {incr i} {
-      set char1 [ lindex $chArray $i]
-      for {set j 0} {$j < $chalen } {incr j } {
-        set char2 [ lindex $chArray $j] 
-        set combined $char1
-        append combined $char2
-        lappend products $combined
+    proc CreateListProduct2 { chArray chalen } {
+      for {set i 0} {$i < $chalen} {incr i} {
+        set char1 [ lindex $chArray $i]
+        for {set j 0} {$j < $chalen } {incr j } {
+          set char2 [ lindex $chArray $j]
+          set combined $char1
+          append combined $char2
+          lappend products $combined
+        }
       }
+      return $products
     }
-    return $products
-  }
-  set alphanum2Array [CreateListProduct2 $alphanumArray $alphanumLength ]
-  set alphanum2Length [ llength $alphanum2Array ]
-  set alphanum2LengthSquared [ expr { $alphanum2Length * $alphanum2Length } ]
+    set alphanum2Array [CreateListProduct2 $alphanumArray $alphanumLength ]
+    set alphanum2Length [ llength $alphanum2Array ]
+    set alphanum2LengthSquared [ expr { $alphanum2Length * $alphanum2Length } ]
 
-  proc MakeAlphaString { x y ignore1 ignore2} {
-    variable alphanum2Array;
-    variable alphanum2Length;
-    variable alphanum2LengthSquared;
-    set len [ RandomNumber $x $y ]
-    for {set i 0} {$i < $len} {incr i 4} {
-      set randnumFull [ expr {int(rand() * $alphanum2LengthSquared)} ]
-      set randnum1 [ expr {$randnumFull / $alphanum2Length} ]
-      set randnum2 [ expr {$randnumFull % $alphanum2Length} ]
-      append alphastring [lindex $alphanum2Array $randnum1 ]
-      append alphastring [lindex $alphanum2Array $randnum2 ]
+    proc MakeAlphaString { x y ignore1 ignore2} {
+      variable alphanum2Array;
+      variable alphanum2Length;
+      variable alphanum2LengthSquared;
+      set len [ RandomNumber $x $y ]
+      for {set i 0} {$i < $len} {incr i 4} {
+        set randnumFull [ expr {int(rand() * $alphanum2LengthSquared)} ]
+        set randnum1 [ expr {$randnumFull / $alphanum2Length} ]
+        set randnum2 [ expr {$randnumFull % $alphanum2Length} ]
+        append alphastring [lindex $alphanum2Array $randnum1 ]
+        append alphastring [lindex $alphanum2Array $randnum2 ]
+      }
+      return [ string range $alphastring 0 $len-1 ]
     }
-    return [ string range $alphastring 0 $len-1 ]
-  }
 
+  }
   #ZIP CODE
   proc Makezip { } {
     set zip "000011111"
@@ -118,6 +127,73 @@ namespace eval tpcccommon {
     set c_pb [ string replace $zeroed 0 $lenb $b ]
     set numberstring [ concat $c_pa$c_pb ]
     return $numberstring
+  }
+  # One initial order per customer. Preserve the original 1-based random draws.
+  proc customer_permutation {count} {
+    set ids {}
+    for {set i 1} {$i <= $count} {incr i} {lappend ids $i}
+    for {set i 1} {$i <= $count} {incr i} {
+      set r [RandomNumber $i $count]
+      set tmp [lindex $ids $i-1]
+      lset ids $i-1 [lindex $ids $r-1]
+      lset ids $r-1 $tmp
+    }
+    return $ids
+  }
+
+  # Multi-row INSERT loaders share the same tuple layout. Each driver
+  # supplies its own delivery expression and controls when to flush.
+  proc append_order_lines {var order district warehouse lines delivery} {
+    upvar 1 $var rows
+    set prefix "('$order','$district','$warehouse','"
+    set n 0
+    if {[info exists rows] && $rows ne ""} {append rows ,}
+    foreach {item dist amount} $lines {
+      incr n
+      if {$n > 1} {append rows ,}
+      append rows "$prefix$n','$item','$warehouse','5','$amount','$dist',$delivery)"
+    }
+  }
+
+  # One row of database-neutral loader values. Retain the existing draw order.
+  if {[catch {
+      package require hdbgen 0.5
+      namespace import ::hdbgen::tpcc_fields
+      if {![llength [info commands ::tpcccommon::tpcc_fields]]} {error "Missing tpcc_fields"}
+  }]} {
+    proc tpcc_fields {op args} {
+      switch -exact -- $op {
+        stock {
+          set values [list [RandomNumber 10 100]]
+          for {set j 0} {$j<10} {incr j} {lappend values [MakeAlphaString 24 24 {} 0]}
+          lappend values [MakeAlphaString 26 50 {} 0]
+        }
+        customer {
+          set id [lindex $args 0]
+          set first [MakeAlphaString 8 16 {} 0]
+          if {$id<=1000} {set last [expr {$id-1}]} else {set last [NURand 255 0 999 123]}
+          set values [list $first $last {*}[MakeAddress {} 0] [MakeNumberString]]
+          if {[RandomNumber 0 1]} {lappend values GC} else {lappend values BC}
+          lappend values [expr {[RandomNumber 0 50]/100.0}] [MakeAlphaString 300 500 {} 0] [MakeAlphaString 12 24 {} 0]
+        }
+        order {
+          lassign $args id max
+          set carrier [RandomNumber 1 10]
+          set count [RandomNumber 5 15]
+          set values [list $carrier $count [tpcc_fields lines $count $max [expr {$id <= 2100}]]]
+        }
+        lines {
+          lassign $args count max withAmount
+          set values {}
+          for {set j 0} {$j<$count} {incr j} {
+            lappend values [RandomNumber 1 $max] [MakeAlphaString 24 24 {} 0]
+            if {$withAmount} {lappend values [expr {[RandomNumber 10 10000]/100.0}]} else {lappend values 0.0}
+          }
+        }
+        default {error "unknown field group"}
+      }
+      return $values
+    }
   }
   #CALCULATE BUILD CHUNK, START AND END
   proc findchunk { num_vu count_ware myposition } {
