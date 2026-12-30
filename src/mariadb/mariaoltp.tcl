@@ -674,10 +674,8 @@ proc CreateStoredProcs { maria_handler } {
         set done = 0;
         SELECT o_id, o_carrier_id, o_entry_d
         INTO os_o_id, os_o_carrier_id, os_entdate
-        FROM
-        (SELECT o_id, o_carrier_id, o_entry_d
         FROM orders where o_d_id = os_d_id AND o_w_id = os_w_id and o_c_id = os_c_id
-        ORDER BY o_id DESC) AS sb LIMIT 1;
+        ORDER BY o_id DESC LIMIT 1;
         IF done THEN
         set no_order_status = 'No orders for customer';
         END IF;
@@ -1862,7 +1860,7 @@ proc insert_maria_no_stored_procs { testtype timedtype } {
       set cust_id_to_query [ maria::sel $maria_handler "SELECT c_balance, c_first, c_middle, c_last FROM customer WHERE c_id = $c_id AND c_d_id = $d_id AND c_w_id = $w_id" -flatlist ]
       lassign $cust_id_to_query os_c_balance os_c_first os_c_middle os_c_last
     }
-    set cust_orders [ maria::sel $maria_handler "SELECT o_id, o_carrier_id, o_entry_d FROM (SELECT o_id, o_carrier_id, o_entry_d FROM orders where o_d_id = $d_id AND o_w_id = $w_id and o_c_id = $c_id ORDER BY o_id DESC) AS sb LIMIT 1" -flatlist ]
+    set cust_orders [ maria::sel $maria_handler "SELECT o_id, o_carrier_id, o_entry_d FROM orders where o_d_id = $d_id AND o_w_id = $w_id and o_c_id = $c_id ORDER BY o_id DESC LIMIT 1" -flatlist ]
     if { [ llength $cust_orders ] eq 0 } {
       set no_order_status "No orders for customer"
       set o_id 0
