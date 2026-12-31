@@ -1396,6 +1396,9 @@ proc Customer_use_bcp { odbc w_id CUST_PER_DIST DIST_PER_WARE} {
     upvar 2 pwd pass
     upvar 2 server serv
     upvar 2 db db
+    upvar 2 imdb imdb
+    # Only In-Memory HISTORY has a leading h_id identity column.
+    set history_prefix [expr {$imdb ? "0," : ""}]
 
     # create files for customer and history tables
     set tmp_env $::env(TMP)
@@ -1414,7 +1417,7 @@ proc Customer_use_bcp { odbc w_id CUST_PER_DIST DIST_PER_WARE} {
         lassign [::tpcccommon::tpcc_fields customer $c_id] c_first lastnum c_street_1 c_street_2 c_city c_state c_zip c_phone c_credit c_discount c_data h_data
         set c_last [Lastname $lastnum $namearr]
         set h_date [clock format [clock seconds] -format "%Y-%m-%d %H:%M:%S"]
-        append hist_list "$c_id,$c_d_id,$c_w_id,$c_d_id,$c_w_id,$h_date,$h_amount,$h_data\n"
+        append hist_list $history_prefix "$c_id,$c_d_id,$c_w_id,$c_d_id,$c_w_id,$h_date,$h_amount,$h_data\n"
         append cust_list "$c_id,$c_d_id,$c_w_id,$c_discount,$c_credit_lim,$c_last,$c_first,$c_credit,$c_balance,10,1,0,$c_street_1,$c_street_2,$c_city,$c_state,$c_zip,$c_phone,$h_date,$c_middle,$c_data\n"
 
       }
