@@ -378,76 +378,18 @@ proc mk_order { lda start_rows end_rows upd_num scale_factor greenplum } {
         set df "to_timestamp"
         return $df
     }
-    set refresh 100
     set delta 1
-    set L_PKEY_MAX   [ expr {200000 * $scale_factor} ]
-    set O_CKEY_MAX [ expr {150000 * $scale_factor} ]
-    set O_ODATE_MAX [ expr {(92001 + 2557 - (121 + 30) - 1)} ]
+    set cutoff [::tpchcommon::order_cutoff]
+    set days [::tpchcommon::build_dates mk_time]
+    set df [date_function]
     for { set i $start_rows } { $i <= $end_rows } { incr i } {
-        if { $upd_num == 0 } {
-            set okey [ mk_sparse $i $upd_num ]
-        } else {
-            set okey [ mk_sparse $i [ expr {1 + $upd_num / (10000 / $refresh)} ] ]
-        }
-        set custkey [ RandomNumber 1 $O_CKEY_MAX ]
-        while { $custkey % 3 == 0 } {
-            set custkey [ expr {$custkey + $delta} ]
-            if { $custkey < $O_CKEY_MAX } { set min $custkey } else { set min $O_CKEY_MAX }
-            set custkey $min
-            set delta [ expr {$delta * -1} ]
-        }
-        if { ![ array exists ascdate ] } {
-            for { set d 1 } { $d <= 2557 } {incr d} {
-                set ascdate($d) [ mk_time $d ]
-            }
-        }
-        set tmp_date [ RandomNumber 92002 $O_ODATE_MAX ]
-        set date $ascdate([ expr {$tmp_date - 92001} ])
-        set opriority [ pick_str_1 o_oprio ] 
-        set clk_num [ RandomNumber 1 [ expr {$scale_factor * 1000} ] ]
-        set clerk [ concat Clerk#[format %1.9d $clk_num]]
-        set comment [ TEXT_1 49 ]
-        set spriority 0
-        set totalprice 0
-        set orderstatus "O"
-        set ocnt 0
-        set lcnt [ RandomNumber 1 7 ]
-        #Lineitem Loop
-        for { set l 0 } { $l < $lcnt } {incr l} {
-            set lokey $okey
-            set llcnt [ expr {$l + 1} ]
-            set lquantity [ RandomNumber 1 50 ]
-            set ldiscount [format %1.2f [ expr [ RandomNumber 0 10 ] / 100.00 ]]
-            set ltax [format %1.2f [ expr [ RandomNumber 0 8 ] / 100.00 ]]
-            set linstruct [ pick_str_1 instruct ] 
-            set lsmode [ pick_str_1 smode ] 
-            set lcomment [ TEXT_1 27 ]
-            set lpartkey [ RandomNumber 1 $L_PKEY_MAX ]
-            set rprice [ rpb_routine $lpartkey ]
-            set supp_num [ RandomNumber 0 3 ]
-            set lsuppkey [ PART_SUPP_BRIDGE $lpartkey $supp_num $scale_factor ]
-            set leprice [format %4.2f [ expr {$rprice * $lquantity} ]]
-            foreach price { ldiscount ltax leprice } intprice { ldiscountint ltaxint lepriceint } { set $intprice [ expr { int(round([ set $price ] * 100)) } ]}
-            set totalprice [ expr {$totalprice + (($lepriceint * (100 - $ldiscountint)) / 100) * (100 + $ltaxint) / 100} ]
-            set s_date [ RandomNumber 1 121 ]
-            set s_date [ expr {$s_date + $tmp_date} ] 
-            set c_date [ RandomNumber 30 90 ]
-            set c_date [ expr {$c_date + $tmp_date} ]
-            set r_date [ RandomNumber 1 30 ]
-            set r_date [ expr {$r_date + $s_date} ]
-            set lsdate $ascdate([ expr {$s_date - 92001} ])
-            set lcdate $ascdate([ expr {$c_date - 92001} ])
-            set lrdate $ascdate([ expr {$r_date - 92001} ])
-            if { [ julian $r_date ] <= 95168 } {
-                set lrflag [ pick_str_1 rflag ] 
-            } else { set lrflag "N" }
-            if { [ julian $s_date ] <= 95168 } {
-                incr ocnt
-                set lstatus "F"
-            } else { set lstatus "O" }
-            append lineit_val_list ([ date_function ]('$lsdate','YYYY-Mon-DD'),'$lokey', '$ldiscount', '$leprice', '$lsuppkey', '$lquantity', '$lrflag', '$lpartkey', '$lstatus', '$ltax', [ date_function ]('$lcdate','YYYY-Mon-DD'), [ date_function ]('$lrdate','YYYY-Mon-DD'), '$lsmode', '$llcnt', '$linstruct', '$lcomment') 
+        lassign [::tpchcommon::build_order $i $upd_num $scale_factor delta $days $cutoff] \
+            date okey custkey opriority spriority clerk orderstatus totalprice comment lcnt lines
+        foreach {lsdate lokey ldiscount leprice lsuppkey lquantity lrflag lpartkey \
+            lstatus ltax lcdate lrdate lsmode llcnt linstruct lcomment} $lines {
+            append lineit_val_list (${df}('$lsdate','YYYY-Mon-DD'),'$lokey', '$ldiscount', '$leprice', '$lsuppkey', '$lquantity', '$lrflag', '$lpartkey', '$lstatus', '$ltax', ${df}('$lcdate','YYYY-Mon-DD'), ${df}('$lrdate','YYYY-Mon-DD'), '$lsmode', '$llcnt', '$linstruct', '$lcomment')
             if {!$greenplum} {
-                if { $l < [ expr $lcnt - 1 ] } { 
+                if {$llcnt < $lcnt} {
                     append lineit_val_list ,
                 } 
             } else {
@@ -461,10 +403,7 @@ proc mk_order { lda start_rows end_rows upd_num scale_factor greenplum } {
             }
         }
         #End Lineitem Loop
-        set totalprice [ expr double($totalprice) / 100 ]
-        if { $ocnt > 0} { set orderstatus "P" }
-        if { $ocnt == $lcnt } { set orderstatus "F" }
-        append order_val_list ([ date_function ]('$date','YYYY-Mon-DD'), '$okey', '$custkey', '$opriority', '$spriority', '$clerk', '$orderstatus', '$totalprice', '$comment') 
+        append order_val_list (${df}('$date','YYYY-Mon-DD'), '$okey', '$custkey', '$opriority', '$spriority', '$clerk', '$orderstatus', '$totalprice', '$comment')
         if { ![ expr {$i % $rowcount} ]  || $i eq $end_rows } {     
             if {!$greenplum} {
                 set result [ pg_exec $lda "INSERT INTO LINEITEM (L_SHIPDATE, L_ORDERKEY, L_DISCOUNT, L_EXTENDEDPRICE, L_SUPPKEY, L_QUANTITY, L_RETURNFLAG, L_PARTKEY, L_LINESTATUS, L_TAX, L_COMMITDATE, L_RECEIPTDATE, L_SHIPMODE, L_LINENUMBER, L_SHIPINSTRUCT, L_COMMENT) VALUES $lineit_val_list" ]

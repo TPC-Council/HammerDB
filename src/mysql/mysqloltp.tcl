@@ -703,9 +703,7 @@ proc gettimestamp { } {
 }
 
 proc Customer { mysql_handler d_id w_id CUST_PER_DIST } {
-    set globArray [ list 0 1 2 3 4 5 6 7 8 9 A B C D E F G H I J K L M N O P Q R S T U V W X Y Z a b c d e f g h i j k l m n o p q r s t u v w x y z ]
     set namearr [list BAR OUGHT ABLE PRI PRES ESE ANTI CALLY ATION EING]
-    set chalen [ llength $globArray ]
     set bld_cnt 1
     set c_d_id $d_id
     set c_w_id $w_id
@@ -715,25 +713,9 @@ proc Customer { mysql_handler d_id w_id CUST_PER_DIST } {
     set h_amount 10.0
     puts "Loading Customer for DID=$d_id WID=$w_id"
     for {set c_id 1} {$c_id <= $CUST_PER_DIST } {incr c_id } {
-        set c_first [ MakeAlphaString 8 16 $globArray $chalen ]
-        if { $c_id <= 1000 } {
-            set c_last [ Lastname [ expr {$c_id - 1} ] $namearr ]
-        } else {
-            set nrnd [ NURand 255 0 999 123 ]
-            set c_last [ Lastname $nrnd $namearr ]
-        }
-        set c_add [ MakeAddress $globArray $chalen ]
-        set c_phone [ MakeNumberString ]
-        if { [RandomNumber 0 1] eq 1 } {
-            set c_credit "GC"
-        } else {
-            set c_credit "BC"
-        }
-        set disc_ran [ RandomNumber 0 50 ]
-        set c_discount [ expr {$disc_ran / 100.0} ]
-        set c_data [ MakeAlphaString 300 500 $globArray $chalen ]
-        append c_val_list ('$c_id', '$c_d_id', '$c_w_id', '$c_first', '$c_middle', '$c_last', '[ lindex $c_add 0 ]', '[ lindex $c_add 1 ]', '[ lindex $c_add 2 ]', '[ lindex $c_add 3 ]', '[ lindex $c_add 4 ]', '$c_phone', str_to_date('[ gettimestamp ]','%Y%m%d%H%i%s'), '$c_credit', '$c_credit_lim', '$c_discount', '$c_balance', '$c_data', '10.0', '1', '0')
-        set h_data [ MakeAlphaString 12 24 $globArray $chalen ]
+        lassign [::tpcccommon::tpcc_fields customer $c_id] c_first lastnum c_street_1 c_street_2 c_city c_state c_zip c_phone c_credit c_discount c_data h_data
+        set c_last [Lastname $lastnum $namearr]
+        append c_val_list ('$c_id', '$c_d_id', '$c_w_id', '$c_first', '$c_middle', '$c_last', '$c_street_1', '$c_street_2', '$c_city', '$c_state', '$c_zip', '$c_phone', str_to_date('[ gettimestamp ]','%Y%m%d%H%i%s'), '$c_credit', '$c_credit_lim', '$c_discount', '$c_balance', '$c_data', '10.0', '1', '0')
         append h_val_list ('$c_id', '$c_d_id', '$c_w_id', '$c_w_id', '$c_d_id', str_to_date([ gettimestamp ],'%Y%m%d%H%i%s'), '$h_amount', '$h_data')
         if { $bld_cnt<= 999 } { 
             append c_val_list ,
@@ -754,57 +736,27 @@ proc Customer { mysql_handler d_id w_id CUST_PER_DIST } {
 }
 
 proc Orders { mysql_handler d_id w_id MAXITEMS ORD_PER_DIST } {
-    set globArray [ list 0 1 2 3 4 5 6 7 8 9 A B C D E F G H I J K L M N O P Q R S T U V W X Y Z a b c d e f g h i j k l m n o p q r s t u v w x y z ]
-    set chalen [ llength $globArray ]
     set bld_cnt 1
     puts "Loading Orders for D=$d_id W=$w_id"
     set o_d_id $d_id
     set o_w_id $w_id
-    for {set i 1} {$i <= $ORD_PER_DIST } {incr i } {
-        set cust($i) $i
-    }
-    for {set i 1} {$i <= $ORD_PER_DIST } {incr i } {
-        set r [ RandomNumber $i $ORD_PER_DIST ]
-        set t $cust($i)
-        set cust($i) $cust($r)
-        set $cust($r) $t
-    }
-    set e ""
-    for {set o_id 1} {$o_id <= $ORD_PER_DIST } {incr o_id } {
-        set o_c_id $cust($o_id)
-        set o_carrier_id [ RandomNumber 1 10 ]
-        set o_ol_cnt [ RandomNumber 5 15 ]
+    set o_id 0
+    foreach o_c_id [::tpcccommon::customer_permutation $ORD_PER_DIST] {
+        incr o_id
+        set order_stamp [ gettimestamp ]
+        lassign [::tpcccommon::tpcc_fields order $o_id $MAXITEMS] o_carrier_id o_ol_cnt order_lines
         if { $o_id > 2100 } {
-            set e "o1"
-            append o_val_list ('$o_id', '$o_c_id', '$o_d_id', '$o_w_id', str_to_date([ gettimestamp ],'%Y%m%d%H%i%s'), null, '$o_ol_cnt', '1')
-            set e "no1"
+            append o_val_list ('$o_id', '$o_c_id', '$o_d_id', '$o_w_id', str_to_date($order_stamp,'%Y%m%d%H%i%s'), null, '$o_ol_cnt', '1')
             append no_val_list ('$o_id', '$o_d_id', '$o_w_id')
         } else {
-            set e "o3"
-            append o_val_list ('$o_id', '$o_c_id', '$o_d_id', '$o_w_id', str_to_date([ gettimestamp ],'%Y%m%d%H%i%s'), '$o_carrier_id', '$o_ol_cnt', '1')
+            append o_val_list ('$o_id', '$o_c_id', '$o_d_id', '$o_w_id', str_to_date($order_stamp,'%Y%m%d%H%i%s'), '$o_carrier_id', '$o_ol_cnt', '1')
         }
-        for {set ol 1} {$ol <= $o_ol_cnt } {incr ol } {
-            set ol_i_id [ RandomNumber 1 $MAXITEMS ]
-            set ol_supply_w_id $o_w_id
-            set ol_quantity 5
-            set ol_amount 0.0
-            set ol_dist_info [ MakeAlphaString 24 24 $globArray $chalen ]
-            if { $o_id > 2100 } {
-                set e "ol1"
-                append ol_val_list ('$o_id', '$o_d_id', '$o_w_id', '$ol', '$ol_i_id', '$ol_supply_w_id', '$ol_quantity', '$ol_amount', '$ol_dist_info', null)
-                if { $bld_cnt<= 99 } { append ol_val_list , } else {
-                    if { $ol != $o_ol_cnt } { append ol_val_list , }
-                }
-            } else {
-                set amt_ran [ RandomNumber 10 10000 ]
-                set ol_amount [ expr {$amt_ran / 100.0} ]
-                set e "ol2"
-                append ol_val_list ('$o_id', '$o_d_id', '$o_w_id', '$ol', '$ol_i_id', '$ol_supply_w_id', '$ol_quantity', '$ol_amount', '$ol_dist_info', str_to_date([ gettimestamp ],'%Y%m%d%H%i%s'))
-                if { $bld_cnt<= 99 } { append ol_val_list , } else {
-                    if { $ol != $o_ol_cnt } { append ol_val_list , }
-                }
-            }
+        if {$o_id > 2100} {
+            set delivery null
+        } else {
+            set delivery "str_to_date($order_stamp,'%Y%m%d%H%i%s')"
         }
+        ::tpcccommon::append_order_lines ol_val_list $o_id $o_d_id $o_w_id $order_lines $delivery
         if { $bld_cnt<= 99 } {
             append o_val_list ,
             if { $o_id > 2100 } {
@@ -868,8 +820,6 @@ proc LoadItems { mysql_handler MAXITEMS } {
 }
 
 proc Stock { mysql_handler w_id MAXITEMS } {
-    set globArray [ list 0 1 2 3 4 5 6 7 8 9 A B C D E F G H I J K L M N O P Q R S T U V W X Y Z a b c d e f g h i j k l m n o p q r s t u v w x y z ]
-    set chalen [ llength $globArray ]
     set bld_cnt 1
     puts "Loading Stock Wid=$w_id"
     set s_w_id $w_id
@@ -881,18 +831,7 @@ proc Stock { mysql_handler w_id MAXITEMS } {
         set orig($pos) 1
     }
     for {set s_i_id 1} {$s_i_id <= $MAXITEMS } {incr s_i_id } {
-        set s_quantity [ RandomNumber 10 100 ]
-        set s_dist_01 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_dist_02 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_dist_03 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_dist_04 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_dist_05 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_dist_06 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_dist_07 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_dist_08 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_dist_09 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_dist_10 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_data [ MakeAlphaString 26 50 $globArray $chalen ]
+        lassign [::tpcccommon::tpcc_fields stock] s_quantity s_dist_01 s_dist_02 s_dist_03 s_dist_04 s_dist_05 s_dist_06 s_dist_07 s_dist_08 s_dist_09 s_dist_10 s_data
         if { [ info exists orig($s_i_id) ] } {
             if { $orig($s_i_id) eq 1 } {
                 set first [ RandomNumber 0 [ expr {[ string length $s_data]} - 8 ] ]

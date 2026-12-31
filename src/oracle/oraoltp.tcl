@@ -1124,9 +1124,7 @@ proc gettimestamp { } {
 
 proc TTCustomer { lda d_id w_id CUST_PER_DIST } {
     #Single Row Insert Procedure kept distinct in event of OCI Batch Inserts work against TimesTen 
-    set globArray [ list 0 1 2 3 4 5 6 7 8 9 A B C D E F G H I J K L M N O P Q R S T U V W X Y Z a b c d e f g h i j k l m n o p q r s t u v w x y z ]
     set namearr [list BAR OUGHT ABLE PRI PRES ESE ANTI CALLY ATION EING]
-    set chalen [ llength $globArray ]
     set c_d_id $d_id
     set c_w_id $w_id
     set c_middle "OE"
@@ -1141,29 +1139,13 @@ proc TTCustomer { lda d_id w_id CUST_PER_DIST } {
     set sql2 "INSERT INTO history (h_c_id, h_c_d_id, h_c_w_id, h_w_id, h_d_id, h_date, h_amount, h_data) values (:c_id, :c_d_id, :c_w_id, :c_w_id, :c_d_id, to_date(:timestamp,'YYYYMMDDHH24MISS'), :h_amount, :h_data)"
     oraparse $curn6 $sql2
     for {set c_id 1} {$c_id <= $CUST_PER_DIST } {incr c_id } {
-        set c_first [ MakeAlphaString 8 16 $globArray $chalen ]
-        if { $c_id <= 1000 } {
-            set c_last [ Lastname [ expr {$c_id - 1} ] $namearr ]
-        } else {
-            set nrnd [ NURand 255 0 999 123 ]
-            set c_last [ Lastname $nrnd $namearr ]
-        }
-        set c_add [ MakeAddress $globArray $chalen ]
-        set c_phone [ MakeNumberString ]
-        if { [RandomNumber 0 1] eq 1 } {
-            set c_credit "GC"
-        } else {
-            set c_credit "BC"
-        }
-        set disc_ran [ RandomNumber 0 50 ]
-        set c_discount [ expr {$disc_ran / 100.0} ]
-        set c_data [ MakeAlphaString 300 500 $globArray $chalen ]
-        orabind $curn5 :c_id $c_id :c_d_id $c_d_id :c_w_id $c_w_id :c_first $c_first :c_middle $c_middle :c_last $c_last :c_street_1 [ lindex $c_add 0 ] :c_street_2 [ lindex $c_add 1 ] :c_city [ lindex $c_add 2 ] :c_state [ lindex $c_add 3 ] :c_zip [ lindex $c_add 4 ] :c_phone $c_phone :timestamp [ gettimestamp ] :c_credit $c_credit :c_credit_lim $c_credit_lim :c_discount $c_discount :c_balance $c_balance :c_data $c_data
+        lassign [::tpcccommon::tpcc_fields customer $c_id] c_first lastnum c_street_1 c_street_2 c_city c_state c_zip c_phone c_credit c_discount c_data h_data
+        set c_last [Lastname $lastnum $namearr]
+        orabind $curn5 :c_id $c_id :c_d_id $c_d_id :c_w_id $c_w_id :c_first $c_first :c_middle $c_middle :c_last $c_last :c_street_1 $c_street_1 :c_street_2 $c_street_2 :c_city $c_city :c_state $c_state :c_zip $c_zip :c_phone $c_phone :timestamp [ gettimestamp ] :c_credit $c_credit :c_credit_lim $c_credit_lim :c_discount $c_discount :c_balance $c_balance :c_data $c_data
         if {[ catch {oraexec $curn5} message ] } {
             puts "Error in cursor 5:$curn5 $message"
             puts [ oramsg $curn5 all ]
         }
-        set h_data [ MakeAlphaString 12 24 $globArray $chalen ]
         orabind $curn6 :c_id $c_id :c_d_id $c_d_id :c_w_id $c_w_id :c_w_id $c_w_id :c_d_id $c_d_id :timestamp [ gettimestamp ] :h_amount $h_amount :h_data $h_data
         if {[ catch {oraexec $curn6} message ] } {
             puts "Error in cursor 6:$curn6 $message"
@@ -1179,8 +1161,6 @@ proc TTCustomer { lda d_id w_id CUST_PER_DIST } {
 
 proc TTOrders { lda d_id w_id MAXITEMS ORD_PER_DIST num_part } {
     #Single Row Insert Procedure kept distinct in event of OCI Batch Inserts work against TimesTen 
-    set globArray [ list 0 1 2 3 4 5 6 7 8 9 A B C D E F G H I J K L M N O P Q R S T U V W X Y Z a b c d e f g h i j k l m n o p q r s t u v w x y z ]
-    set chalen [ llength $globArray ]
     puts "Loading Orders for D=$d_id W=$w_id"
     if { $num_part != 0 } {
         set mywid $w_id
@@ -1213,59 +1193,42 @@ proc TTOrders { lda d_id w_id MAXITEMS ORD_PER_DIST num_part } {
     }
     set o_d_id $d_id
     set o_w_id $w_id
-    for {set i 1} {$i <= $ORD_PER_DIST } {incr i } {
-        set cust($i) $i
-    }
-    for {set i 1} {$i <= $ORD_PER_DIST } {incr i } {
-        set r [ RandomNumber $i $ORD_PER_DIST ]
-        set t $cust($i)
-        set cust($i) $cust($r)
-        set $cust($r) $t
-    }
-    set e ""
-    for {set o_id 1} {$o_id <= $ORD_PER_DIST } {incr o_id } {
-        set o_c_id $cust($o_id)
-        set o_carrier_id [ RandomNumber 1 10 ]
-        set o_ol_cnt [ RandomNumber 5 15 ]
+    set o_id 0
+    foreach o_c_id [::tpcccommon::customer_permutation $ORD_PER_DIST] {
+        incr o_id
+        set order_stamp [ gettimestamp ]
+        lassign [::tpcccommon::tpcc_fields order $o_id $MAXITEMS] o_carrier_id o_ol_cnt order_lines
         if { $o_id > 2100 } {
-            set e "o1"
-            orabind $curn7 :o_id $o_id :o_c_id $o_c_id :o_d_id $o_d_id :o_w_id $o_w_id :timestamp [ gettimestamp ] :o_ol_cnt $o_ol_cnt
+            orabind $curn7 :o_id $o_id :o_c_id $o_c_id :o_d_id $o_d_id :o_w_id $o_w_id :timestamp $order_stamp :o_ol_cnt $o_ol_cnt
             if {[ catch {oraexec $curn7} message ] } {
                 puts "Error in cursor 7:$curn7 $message"
                 puts [ oramsg $curn7 all ]
             }
-            set e "no1"
             orabind $curn8 :o_id $o_id :o_d_id $o_d_id :o_w_id $o_w_id
             if {[ catch {oraexec $curn8} message ] } {
                 puts "Error in cursor 8:$curn8 $message"
                 puts [ oramsg $curn8 all ]
             }
         } else {
-            set e "o3"
-            orabind $curn9 :o_id $o_id :o_c_id $o_c_id :o_d_id $o_d_id :o_w_id $o_w_id :timestamp [ gettimestamp ] :o_carrier_id $o_carrier_id :o_ol_cnt $o_ol_cnt
+            orabind $curn9 :o_id $o_id :o_c_id $o_c_id :o_d_id $o_d_id :o_w_id $o_w_id :timestamp $order_stamp :o_carrier_id $o_carrier_id :o_ol_cnt $o_ol_cnt
             if {[ catch {oraexec $curn9} message ] } {
                 puts "Error in cursor 9:$curn9 $message"
                 puts [ oramsg $curn9 all ]
             }
         }
-        for {set ol 1} {$ol <= $o_ol_cnt } {incr ol } {
-            set ol_i_id [ RandomNumber 1 $MAXITEMS ]
-            set ol_supply_w_id $o_w_id
-            set ol_quantity 5
-            set ol_amount 0.0
-            set ol_dist_info [ MakeAlphaString 24 24 $globArray $chalen ]
+        set ol 0
+        set ol_supply_w_id $o_w_id
+        set ol_quantity 5
+        foreach {ol_i_id ol_dist_info ol_amount} $order_lines {
+            incr ol
             if { $o_id > 2100 } {
-                set e "ol1"
                 orabind $curn10 :o_id $o_id :o_d_id $o_d_id :o_w_id $o_w_id :ol $ol :ol_i_id $ol_i_id :ol_supply_w_id $ol_supply_w_id :ol_quantity $ol_quantity :ol_amount $ol_amount :ol_dist_info $ol_dist_info
                 if {[ catch {oraexec $curn10} message ] } {
                     puts "Error in cursor 10:$curn10 $message"
                     puts [ oramsg $curn10 all ]
                 }
             } else {
-                set amt_ran [ RandomNumber 10 10000 ]
-                set ol_amount [ expr {$amt_ran / 100.0} ]
-                set e "ol2"
-                orabind $curn11 :o_id $o_id :o_d_id $o_d_id :o_w_id $o_w_id :ol $ol :ol_i_id $ol_i_id :ol_supply_w_id $ol_supply_w_id :ol_quantity $ol_quantity :ol_amount $ol_amount :ol_dist_info $ol_dist_info :timestamp [ gettimestamp ]
+                orabind $curn11 :o_id $o_id :o_d_id $o_d_id :o_w_id $o_w_id :ol $ol :ol_i_id $ol_i_id :ol_supply_w_id $ol_supply_w_id :ol_quantity $ol_quantity :ol_amount $ol_amount :ol_dist_info $ol_dist_info :timestamp $order_stamp
                 if {[ catch {oraexec $curn11} message ] } {
                     puts "Error in cursor 11:$curn11 $message"
                     puts [ oramsg $curn11 all ]
@@ -1289,8 +1252,6 @@ proc TTOrders { lda d_id w_id MAXITEMS ORD_PER_DIST num_part } {
 
 proc TTStock { lda w_id MAXITEMS } {
     #Single Row Insert Procedure kept distinct in event of OCI Batch Inserts work against TimesTen 
-    set globArray [ list 0 1 2 3 4 5 6 7 8 9 A B C D E F G H I J K L M N O P Q R S T U V W X Y Z a b c d e f g h i j k l m n o p q r s t u v w x y z ]
-    set chalen [ llength $globArray ]
     puts "Loading Stock Wid=$w_id"
     set curn3 [oraopen $lda ]
     set sql "INSERT INTO STOCK (s_i_id, s_w_id, s_quantity, s_dist_01, s_dist_02, s_dist_03, s_dist_04, s_dist_05, s_dist_06, s_dist_07, s_dist_08, s_dist_09, s_dist_10, s_data, s_ytd, s_order_cnt, s_remote_cnt) values (:s_i_id, :s_w_id, :s_quantity, :s_dist_01, :s_dist_02, :s_dist_03, :s_dist_04, :s_dist_05, :s_dist_06, :s_dist_07, :s_dist_08, :s_dist_09, :s_dist_10, :s_data, 0, 0, 0)"
@@ -1304,18 +1265,7 @@ proc TTStock { lda w_id MAXITEMS } {
         set orig($pos) 1
     }
     for {set s_i_id 1} {$s_i_id <= $MAXITEMS } {incr s_i_id } {
-        set s_quantity [ RandomNumber 10 100 ]
-        set s_dist_01 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_dist_02 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_dist_03 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_dist_04 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_dist_05 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_dist_06 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_dist_07 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_dist_08 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_dist_09 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_dist_10 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_data [ MakeAlphaString 26 50 $globArray $chalen ]
+        lassign [::tpcccommon::tpcc_fields stock] s_quantity s_dist_01 s_dist_02 s_dist_03 s_dist_04 s_dist_05 s_dist_06 s_dist_07 s_dist_08 s_dist_09 s_dist_10 s_data
         if { [ info exists orig($s_i_id) ] } {
             if { $orig($s_i_id) eq 1 } {
                 set first [ RandomNumber 0 [ expr {[ string length $s_data]} - 8 ] ]
@@ -1340,9 +1290,7 @@ proc TTStock { lda w_id MAXITEMS } {
 }
 
 proc Customer { lda d_id w_id CUST_PER_DIST } {
-    set globArray [ list 0 1 2 3 4 5 6 7 8 9 A B C D E F G H I J K L M N O P Q R S T U V W X Y Z a b c d e f g h i j k l m n o p q r s t u v w x y z ]
     set namearr [list BAR OUGHT ABLE PRI PRES ESE ANTI CALLY ATION EING]
-    set chalen [ llength $globArray ]
     set c_d_id $d_id
     set c_w_id $w_id
     set c_middle "OE"
@@ -1357,30 +1305,14 @@ proc Customer { lda d_id w_id CUST_PER_DIST } {
     set sql2 "INSERT INTO history (h_c_id, h_c_d_id, h_c_w_id, h_w_id, h_d_id, h_date, h_amount, h_data) values (:c_id, :c_d_id, :c_w_id, :c_w_id, :c_d_id, to_date(:timestamp,'YYYYMMDDHH24MISS'), :h_amount, :h_data)"
     oraparse $curn6 $sql2
     for {set c_id 1} {$c_id <= $CUST_PER_DIST } {incr c_id } {
-        set c_first [ MakeAlphaString 8 16 $globArray $chalen ]
-        if { $c_id <= 1000 } {
-            set c_last [ Lastname [ expr {$c_id - 1} ] $namearr ]
-        } else {
-            set nrnd [ NURand 255 0 999 123 ]
-            set c_last [ Lastname $nrnd $namearr ]
-        }
-        set c_add [ MakeAddress $globArray $chalen ]
-        set c_phone [ MakeNumberString ]
-        if { [RandomNumber 0 1] eq 1 } {
-            set c_credit "GC"
-        } else {
-            set c_credit "BC"
-        }
-        set disc_ran [ RandomNumber 0 50 ]
-        set c_discount [ expr {$disc_ran / 100.0} ]
-        set c_data [ MakeAlphaString 300 500 $globArray $chalen ]
+        lassign [::tpcccommon::tpcc_fields customer $c_id] c_first lastnum c_street_1 c_street_2 c_city c_state c_zip c_phone c_credit c_discount c_data h_data
+        set c_last [Lastname $lastnum $namearr]
         foreach  i {c_id_c5 c_d_id_c5 c_w_id_c5 c_first_c5 c_middle_c5 c_last_c5 c_phone_c5 c_credit_c5 c_credit_lim_c5 c_discount_c5 c_balance_c5 c_data_c5} j {c_id c_d_id c_w_id c_first c_middle c_last c_phone c_credit c_credit_lim c_discount c_balance c_data} {
             lappend $i [set $j] 
         }
-        foreach i {c_street_1_c5 c_street_2_c5 c_city_c5 c_state_c5 c_zip_c5 timestamp_c5} j "[ lindex $c_add 0 ] [ lindex $c_add 1 ] [ lindex $c_add 2 ] [ lindex $c_add 3 ] [ lindex $c_add 4 ] [ gettimestamp ]" {
+        foreach i {c_street_1_c5 c_street_2_c5 c_city_c5 c_state_c5 c_zip_c5 timestamp_c5} j "$c_street_1 $c_street_2 $c_city $c_state $c_zip [ gettimestamp ]" {
             lappend $i $j
         }
-        set h_data [ MakeAlphaString 12 24 $globArray $chalen ]
         foreach i {h_c_id_c6 h_c_d_id_c6 h_c_w_id_c6 h_w_id_c6 h_d_id_c6 h_amount_c6 h_data_c6} j {c_id c_d_id c_w_id c_w_id c_d_id h_amount h_data} {
             lappend $i [set $j]
         }
@@ -1409,8 +1341,6 @@ proc Customer { lda d_id w_id CUST_PER_DIST } {
 }
 
 proc Orders { lda d_id w_id MAXITEMS ORD_PER_DIST } {
-    set globArray [ list 0 1 2 3 4 5 6 7 8 9 A B C D E F G H I J K L M N O P Q R S T U V W X Y Z a b c d e f g h i j k l m n o p q r s t u v w x y z ]
-    set chalen [ llength $globArray ]
     puts "Loading Orders for D=$d_id W=$w_id"
     set curn7 [ oraopen $lda ]
     set sql "INSERT INTO orders (o_id, o_c_id, o_d_id, o_w_id, o_entry_d, o_carrier_id, o_ol_cnt, o_all_local) values (:o_id, :o_c_id, :o_d_id, :o_w_id, to_date(:timestamp,'YYYYMMDDHH24MISS'), NULL, :o_ol_cnt, 1)"
@@ -1429,56 +1359,39 @@ proc Orders { lda d_id w_id MAXITEMS ORD_PER_DIST } {
     oraparse $curn11 $sql5
     set o_d_id $d_id
     set o_w_id $w_id
-    for {set i 1} {$i <= $ORD_PER_DIST } {incr i } {
-        set cust($i) $i
-    }
-    for {set i 1} {$i <= $ORD_PER_DIST } {incr i } {
-        set r [ RandomNumber $i $ORD_PER_DIST ]
-        set t $cust($i)
-        set cust($i) $cust($r)
-        set $cust($r) $t
-    }
-    set e ""
-    for {set o_id 1} {$o_id <= $ORD_PER_DIST } {incr o_id } {
-        set o_c_id $cust($o_id)
-        set o_carrier_id [ RandomNumber 1 10 ]
-        set o_ol_cnt [ RandomNumber 5 15 ]
+    set o_id 0
+    foreach o_c_id [::tpcccommon::customer_permutation $ORD_PER_DIST] {
+        incr o_id
+        set order_stamp [ gettimestamp ]
+        lassign [::tpcccommon::tpcc_fields order $o_id $MAXITEMS] o_carrier_id o_ol_cnt order_lines
         if { $o_id > 2100 } {
-            set e "o1"
             foreach i {o_id_c7 o_c_id_c7 o_d_id_c7 o_w_id_c7 o_ol_cnt_c7} j {o_id o_c_id o_d_id o_w_id o_ol_cnt} {
                 lappend $i [set $j]
             }
-            lappend timestamp_c7 [ gettimestamp ]
-            set e "no1"
+            lappend timestamp_c7 $order_stamp
             foreach i {o_id_c8 o_d_id_c8 o_w_id_c8} j {o_id o_d_id o_w_id} {
                 lappend $i [set $j]
             }
         } else {
-            set e "o3"
             foreach i {o_id_c9 o_c_id_c9 o_d_id_c9 o_w_id_c9 o_carrier_id_c9 o_ol_cnt_c9} j {o_id o_c_id o_d_id o_w_id o_carrier_id o_ol_cnt} {
                 lappend $i [set $j]
             }
-            lappend timestamp_c9 [ gettimestamp ]
+            lappend timestamp_c9 $order_stamp
         }
-        for {set ol 1} {$ol <= $o_ol_cnt } {incr ol } {
-            set ol_i_id [ RandomNumber 1 $MAXITEMS ]
-            set ol_supply_w_id $o_w_id
-            set ol_quantity 5
-            set ol_amount 0.0
-            set ol_dist_info [ MakeAlphaString 24 24 $globArray $chalen ]
+        set ol 0
+        set ol_supply_w_id $o_w_id
+        set ol_quantity 5
+        foreach {ol_i_id ol_dist_info ol_amount} $order_lines {
+            incr ol
             if { $o_id > 2100 } {
-                set e "ol1"
                 foreach i {o_id_c10 o_d_id_c10 o_w_id_c10 ol_c10 ol_i_id_c10 ol_supply_w_id_c10 ol_quantity_c10 ol_amount_c10 ol_dist_info_c10} j {o_id o_d_id o_w_id ol ol_i_id ol_supply_w_id ol_quantity ol_amount ol_dist_info} {
                     lappend $i [set $j]
                 }
             } else {
-                set amt_ran [ RandomNumber 10 10000 ]
-                set ol_amount [ expr {$amt_ran / 100.0} ]
-                set e "ol2"
                 foreach i {o_id_c11 o_d_id_c11 o_w_id_c11 ol_c11 ol_i_id_c11 ol_supply_w_id_c11 ol_quantity_c11 ol_amount_c11 ol_dist_info_c11} j {o_id o_d_id o_w_id ol ol_i_id ol_supply_w_id ol_quantity ol_amount ol_dist_info} {
                     lappend $i [set $j]
                 }
-                lappend timestamp_c11 [ gettimestamp ]
+                lappend timestamp_c11 $order_stamp
             }
         }
         if { ![ expr {$o_id % 100} ] } {
@@ -1577,8 +1490,6 @@ proc LoadItems { lda MAXITEMS } {
 }
 
 proc Stock { lda w_id MAXITEMS } {
-    set globArray [ list 0 1 2 3 4 5 6 7 8 9 A B C D E F G H I J K L M N O P Q R S T U V W X Y Z a b c d e f g h i j k l m n o p q r s t u v w x y z ]
-    set chalen [ llength $globArray ]
     puts "Loading Stock Wid=$w_id"
     set curn3 [oraopen $lda ]
     set sql "INSERT INTO STOCK (s_i_id, s_w_id, s_quantity, s_dist_01, s_dist_02, s_dist_03, s_dist_04, s_dist_05, s_dist_06, s_dist_07, s_dist_08, s_dist_09, s_dist_10, s_data, s_ytd, s_order_cnt, s_remote_cnt) values (:s_i_id, :s_w_id, :s_quantity, :s_dist_01, :s_dist_02, :s_dist_03, :s_dist_04, :s_dist_05, :s_dist_06, :s_dist_07, :s_dist_08, :s_dist_09, :s_dist_10, :s_data, 0, 0, 0)"
@@ -1592,18 +1503,7 @@ proc Stock { lda w_id MAXITEMS } {
         set orig($pos) 1
     }
     for {set s_i_id 1} {$s_i_id <= $MAXITEMS } {incr s_i_id } {
-        set s_quantity [ RandomNumber 10 100 ]
-        set s_dist_01 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_dist_02 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_dist_03 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_dist_04 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_dist_05 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_dist_06 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_dist_07 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_dist_08 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_dist_09 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_dist_10 [ MakeAlphaString 24 24 $globArray $chalen ]
-        set s_data [ MakeAlphaString 26 50 $globArray $chalen ]
+        lassign [::tpcccommon::tpcc_fields stock] s_quantity s_dist_01 s_dist_02 s_dist_03 s_dist_04 s_dist_05 s_dist_06 s_dist_07 s_dist_08 s_dist_09 s_dist_10 s_data
         if { [ info exists orig($s_i_id) ] } {
             if { $orig($s_i_id) eq 1 } {
                 set first [ RandomNumber 0 [ expr {[ string length $s_data]} - 8 ] ]
