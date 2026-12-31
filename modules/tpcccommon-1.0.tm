@@ -157,7 +157,7 @@ namespace eval tpcccommon {
 
   # One row of database-neutral loader values. Retain the existing draw order.
   if {[catch {
-      package require hdbgen 0.5
+      package require hdbgen 0.6
       namespace import ::hdbgen::tpcc_fields
       if {![llength [info commands ::tpcccommon::tpcc_fields]]} {error "Missing tpcc_fields"}
   }]} {
@@ -180,14 +180,15 @@ namespace eval tpcccommon {
           lassign $args id max
           set carrier [RandomNumber 1 10]
           set count [RandomNumber 5 15]
-          set values [list $carrier $count [tpcc_fields lines $count $max [expr {$id <= 2100}]]]
+          # TPC-C 4.3.3.1: only undelivered orders have nonzero initial amounts.
+          set values [list $carrier $count [tpcc_fields lines $count $max [expr {$id > 2100}]]]
         }
         lines {
           lassign $args count max withAmount
           set values {}
           for {set j 0} {$j<$count} {incr j} {
             lappend values [RandomNumber 1 $max] [MakeAlphaString 24 24 {} 0]
-            if {$withAmount} {lappend values [expr {[RandomNumber 10 10000]/100.0}]} else {lappend values 0.0}
+            if {$withAmount} {lappend values [expr {[RandomNumber 1 999999]/100.0}]} else {lappend values 0.0}
           }
         }
         default {error "unknown field group"}
