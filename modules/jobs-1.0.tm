@@ -345,6 +345,7 @@ namespace eval jobs {
       return
     } else {
       catch {hdbjobs timeout 30000}
+      catch {hdbjobs config dqs_dml 1}
       #hdbjobs eval {PRAGMA foreign_keys=ON}
       if { $sqlite_db eq ":memory:" } {
         catch {hdbjobs eval {DROP TABLE JOBASH}}
@@ -510,6 +511,7 @@ namespace eval jobs {
     }
     if [catch {sqlite3 hdbjobs $sqlite_db} message ] {} else {
       catch {hdbjobs timeout 30000}
+      catch {hdbjobs config dqs_dml 1}
       if [catch {set tblname [ hdbjobs eval {SELECT name FROM sqlite_master WHERE type='table' AND name='JOBMAIN'}]} message ] {
         puts "Error querying  JOBOUTPUT table in SQLite on-disk database : $message"
         return
